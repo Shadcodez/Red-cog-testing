@@ -116,7 +116,7 @@ class AyaSale(commands.Cog):
             header=DEFAULT_HEADER,
             item=DEFAULT_ITEM,
             footer=DEFAULT_FOOTER,
-            mode="copy",
+            mode="send",
             ping=None,
             limit=24,
         )
@@ -320,48 +320,48 @@ class AyaSale(commands.Cog):
     async def _deliver(self, ctx, target, products, mode: str, do_ping: bool):
         text = await self.build_text(ctx.guild, products)
         note = None
-        if do_ping and mode != "send":
-            note = "Pings are only added in send mode. Posted the copyable template without one."
-            do_ping = False
         if do_ping:
             mention, allowed = await self._ping_message(ctx.guild)
             if not mention:
                 note = "No ping is set. Use `[p]ayasaleset ping @role`, `here`, or `everyone`."
             else:
                 await target.send(mention, allowed_mentions=allowed)
-        for block in _pack(text, fence=mode != "send"):
+        for block in _pack(text, fence=mode == "code"):
             await target.send(block, allowed_mentions=discord.AllowedMentions.none())
             await asyncio.sleep(0.4)
         return note
 
+    def _is_staff(self, member: discord.Member) -> bool:
+        perms = member.guild_permissions
+        return perms.manage_guild or perms.manage_messages or perms.administrator
+
     @commands.command(name="ayasale")
     @commands.guild_only()
-    @commands.admin_or_permissions(manage_guild=True)
     async def ayasale(self, ctx: commands.Context, *, text: str = ""):
         """
         Scrape AYANEO sales and post the template.
 
         [p]ayasale
+        [p]ayasale code
         [p]ayasale #announcements
-        [p]ayasale copy #announcements
-        [p]ayasale send #announcements
-        [p]ayasale send #announcements ping
-        [p]ayasale preview
+        [p]ayasale code #announcements ping
 
-        `copy` posts the markdown inside a code block. `send` posts it live.
-        `preview` always posts a code block here and never pings.
+        With no extra words this posts live formatted text.
+        `code` posts that same text in a code block for copy and paste.
+        Channel targets and pings are staff-only.
         """
-        mode = None
+        mode = "send"
         do_ping = False
         target = None
-        preview = False
         unknown = []
         for token in text.split():
             low = token.lower()
-            if low in {"copy", "send"} and mode is None:
-                mode = low
-            elif low == "preview" and not preview:
-                preview = True
+            if low == "code":
+                mode = "code"
+            elif low in {"copy", "preview"}:
+                mode = "code"
+            elif low == "send":
+                mode = "send"
             elif low == "ping":
                 do_ping = True
             elif target is None:
@@ -376,18 +376,18 @@ class AyaSale(commands.Cog):
             return await ctx.send(
                 "I don't know what to do with: "
                 + ", ".join(f"`{token}`" for token in unknown)
-                + ". Use `copy`, `send`, `preview`, `ping`, or a channel."
+                + ". Use `code`, `ping`, or a channel."
             )
 
-        if preview:
-            target = ctx.channel
-            mode = "copy"
-            do_ping = False
-        elif target is None:
-            channel_id = await self.config.guild(ctx.guild).channel()
-            target = ctx.guild.get_channel(channel_id) if channel_id else ctx.channel
-        if mode is None:
-            mode = await self.config.guild(ctx.guild).mode() or "copy"
+        staff = self._is_staff(ctx.author)
+        if not staff and (mode == "code" or do_ping or target is not None):
+            return await ctx.send("Use `[p]ayasale` for the sale post. `code`, pings, and other channels are for staff.")
+        if target is None:
+            if staff:
+                channel_id = await self.config.guild(ctx.guild).channel()
+                target = ctx.guild.get_channel(channel_id) if channel_id else ctx.channel
+            else:
+                target = ctx.channel
         if not isinstance(target, discord.TextChannel):
             return await ctx.send("Could not find that channel.")
 
@@ -423,7 +423,6 @@ class AyaSale(commands.Cog):
     async def show_template(self, ctx: commands.Context):
         """Show the current header, item, and footer templates."""
         conf = self.config.guild(ctx.guild)
-        mode = await conf.mode()
         ping = await conf.ping()
         limit = await conf.limit()
         channel_id = await conf.channel()
@@ -436,8 +435,9 @@ class AyaSale(commands.Cog):
             role = ctx.guild.get_role(int(ping))
             ping_text = f"{role.mention} (only when you add `ping`)" if role else "missing role"
         await ctx.send(
-            f"Mode: **{mode}** · Limit: **{limit}** · "
+            f"Limit: **{limit}** · "
             f"Channel: {channel.mention if channel else 'current'} · Ping: {ping_text}\n"
+            "`[p]ayasale` posts the formatted text. `[p]ayasale code` puts it in a code block.\n"
             f"{PLACEHOLDERS}"
         )
         for name, value in (
@@ -474,7 +474,7 @@ class AyaSale(commands.Cog):
         except commands.BadArgument as exc:
             return await ctx.send(str(exc))
         await getattr(self.config.guild(ctx.guild), part).set(text)
-        await ctx.send(f"{part.capitalize()} saved. `[p]ayasale preview` posts it here as a code block.")
+        await ctx.send(f"{part.capitalize()} saved. `[p]ayasale code` posts a copyable version.")
 
     @ayasaleset.command(name="header")
     async def set_header(self, ctx: commands.Context, *, text: str = ""):
@@ -498,19 +498,15 @@ class AyaSale(commands.Cog):
         await conf.header.set(DEFAULT_HEADER)
         await conf.item.set(DEFAULT_ITEM)
         await conf.footer.set(DEFAULT_FOOTER)
-        await conf.mode.set("copy")
+        await conf.mode.set("send")
         await conf.ping.clear()
         await conf.limit.set(24)
         await ctx.send("Template reset. The default channel was left as it is.")
 
     @ayasaleset.command(name="mode")
-    async def set_mode(self, ctx: commands.Context, mode: str):
-        """Default output: `copy` (code block) or `send` (live markdown)."""
-        mode = mode.lower()
-        if mode not in {"copy", "send"}:
-            return await ctx.send("Use `copy` or `send`.")
-        await self.config.guild(ctx.guild).mode.set(mode)
-        await ctx.send(f"Default mode set to **{mode}**.")
+    async def set_mode(self, ctx: commands.Context, mode: str = ""):
+        """No longer used. `[p]ayasale` is live text. `[p]ayasale code` is the code block."""
+        await ctx.send("`[p]ayasale` posts the formatted text. `[p]ayasale code` puts that same text in a code block.")
 
     @ayasaleset.command(name="limit")
     async def set_limit(self, ctx: commands.Context, limit: int):
