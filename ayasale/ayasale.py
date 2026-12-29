@@ -180,32 +180,48 @@ class AyaSale(commands.Cog):
 
     def format_copy_blocks(self, products: List[dict]) -> List[str]:
         sale_count = sum(1 for item in products if item["sale"])
+        label = "items are on sale" if sale_count else "products are listed"
         lines = [
-            "AYANEO Store — Current Deals",
-            "https://www.ayaneo.com/store",
-            "",
+            "**Dear AYANEO Fans,**",
             (
-                f"{sale_count or len(products)} "
-                f"{'items on sale' if sale_count else 'products listed'}."
+                f"Live prices from the official store. **{sale_count or len(products)}** "
+                f"{label} right now. "
+                "Stock moves fast — once a deal is gone, it is gone."
             ),
+            "",
+            "[SHOP THE SALE](https://www.ayaneo.com/store)",
+            "",
+            "**Don't Miss These Deals**",
             "",
         ]
         for index, item in enumerate(products, start=1):
-            line = f"{index}. {item['name']} — {item['price']}"
+            lines.append(f"**{index}. {item['name']}**")
+            value = f"**{item['price']}**"
             if item.get("original_price"):
-                line += f" (was {item['original_price']}"
-                if item.get("discount"):
-                    line += f", save {item['discount']}"
+                value += f" ~~{item['original_price']}~~"
+            if item.get("discount"):
+                value += f" (Save {item['discount']}"
                 if item.get("percent"):
-                    line += f", {item['percent']}% off"
-                line += ")"
+                    value += f" · {item['percent']}% off"
+                value += ")"
+            lines.append(value)
             stock = item.get("stock")
             if isinstance(stock, int) and 0 < stock <= 30:
-                line += f" — only {stock} left"
-            lines.append(line)
+                lines.append(f"Only **{stock}** left in stock.")
             if item.get("url"):
-                lines.append(item["url"])
+                lines.append(f"[View Product]({item['url']})")
             lines.append("")
+        lines.extend(
+            [
+                "**Don't Miss Out**",
+                (
+                    "These are the prices listed on the AYANEO store at the time of this post. "
+                    "Limited stock on several models — order soon if you have been waiting."
+                ),
+                "",
+                "[Explore more on the AYANEO website](https://www.ayaneo.com/)",
+            ]
+        )
 
         messages = []
         chunk = []
@@ -219,6 +235,7 @@ class AyaSale(commands.Cog):
         if chunk:
             messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
         return messages
+
 
     @commands.command(name="ayasale")
     @commands.guild_only()
