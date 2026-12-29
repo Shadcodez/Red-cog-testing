@@ -65,7 +65,7 @@ class AyaSale(commands.Cog):
                         price = None
                         for ln in lines:
                             if re.search(r"\$\s*[\d,.]+", ln) and not price:
-                                price = re.search(r"\$\s*[\d,]+", ln).group(0).replace(" ", "")
+                                price = re.search(r"\$\s*[\d,.]+", ln).group(0).replace(" ", "")
                             elif len(ln) > 4 and not re.search(r"\$|goods|http", ln, re.I) and not name:
                                 name = re.sub(r"\s*\+\s*$", "", ln).strip()
 
@@ -111,10 +111,10 @@ class AyaSale(commands.Cog):
                             href = "https://shop.ayaneo.com" + href
 
                         text = card.get_text(" ", strip=True)
-                        prices = re.findall(r"\$[\d,]+", text)
+                        prices = re.findall(r"\$[\d,.]+", text)
                         sale_price = prices[0] if prices else None
                         original = prices[1] if len(prices) > 1 else None
-                        save_m = re.search(r"Save\s*(\$[\d,]+)", text, re.I)
+                        save_m = re.search(r"Save\s*(\$[\d,.]+)", text, re.I)
                         discount = save_m.group(1) if save_m else None
                         is_sale = bool(re.search(r"Sale price|Save\s*\$", text, re.I))
 
@@ -154,7 +154,7 @@ class AyaSale(commands.Cog):
                 "**Dear AYANEO Fans,**\n"
                 "The countdown is on! AYANEO's Christmas & New Year Sale is coming to an end, and there are **ONLY 3 DAYS LEFT!**\n"
                 "Running from December 12, 2026, through January 1, 2027, this is officially **AYANEO's FINAL SALE OF 2026!**\n\n"
-                "\U0001f6d2 [SHOP THE SALE](https://www.ayaneo.com/store)\n\n"
+                "🛒 [SHOP THE SALE](https://www.ayaneo.com/store)\n\n"
                 "Some deals are already running low on stock, and several products are down to their final units. "
                 "If you've been waiting for the right moment to grab your favorite AYANEO device, now is the time. Don't let this last chance slip away!"
             ),
@@ -165,7 +165,7 @@ class AyaSale(commands.Cog):
         embeds.append(header)
 
         # Deals
-        deals = discord.Embed(title="\U0001f525 Don't Miss These Final Deals!", color=color)
+        deals = discord.Embed(title="🔥 Don't Miss These Final Deals!", color=color)
         count = 1
         for item in products[:12]:
             name = item["name"]
@@ -187,12 +187,12 @@ class AyaSale(commands.Cog):
 
         # Footer
         footer = discord.Embed(
-            title="\u23f0 Final 3 Days – Don't Miss Out!",
+            title="⏰ Final 3 Days – Don't Miss Out!",
             description=(
                 "This is your last opportunity to enjoy these special prices before our 2026 sale comes to a close on **January 1, 2027**.\n"
                 "With limited stock remaining on several models, we strongly recommend placing your order as soon as possible.\n\n"
                 "Thank you for being part of the AYANEO community throughout 2026. Your support means a lot to us, and we're looking forward to bringing you even more exciting gaming devices in 2027!\n\n"
-                "**Wishing everyone a Happy New Year!** \U0001f384\U0001f389\n"
+                "**Wishing everyone a Happy New Year!** 🎄🎉\n"
                 "[Explore more on AYANEO official website](https://www.ayaneo.com/)"
             ),
             color=color,
