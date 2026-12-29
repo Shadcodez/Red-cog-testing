@@ -178,60 +178,47 @@ class AyaSale(commands.Cog):
         sales = [item for item in unique if item["sale"]]
         return (sales or unique)[:24]
 
-    def format_newsletter_embeds(self, products: List[dict]) -> List[discord.Embed]:
-        color = 0x1A1A1A
+    def format_copy_blocks(self, products: List[dict]) -> List[str]:
         sale_count = sum(1 for item in products if item["sale"])
-        header = discord.Embed(
-            title="AYANEO Store — Current Deals",
-            description=(
-                "**Dear AYANEO Fans,**\n"
-                f"Live prices from the official store. **{sale_count or len(products)}** "
-                f"{'items are on sale' if sale_count else 'products are listed'} right now. "
-                "Stock moves fast — once a deal is gone, it is gone.\n\n"
-                "[SHOP THE SALE](https://www.ayaneo.com/store)"
+        lines = [
+            "AYANEO Store — Current Deals",
+            "https://www.ayaneo.com/store",
+            "",
+            (
+                f"{sale_count or len(products)} "
+                f"{'items on sale' if sale_count else 'products listed'}."
             ),
-            color=color,
-            url="https://www.ayaneo.com/store",
-        )
-        image = next((item.get("image") for item in products if item.get("image")), None)
-        if image:
-            header.set_image(url=image)
-        header.set_footer(text="Live data from ayaneo.com/store · Prices can change")
-        embeds = [header]
-
-        deals = discord.Embed(title="Don't Miss These Deals", color=color)
+            "",
+        ]
         for index, item in enumerate(products, start=1):
-            value = f"**{item['price']}**"
+            line = f"{index}. {item['name']} — {item['price']}"
             if item.get("original_price"):
-                value += f" ~~{item['original_price']}~~"
-            if item.get("discount"):
-                value += f" (Save {item['discount']}"
+                line += f" (was {item['original_price']}"
+                if item.get("discount"):
+                    line += f", save {item['discount']}"
                 if item.get("percent"):
-                    value += f" · {item['percent']}% off"
-                value += ")"
+                    line += f", {item['percent']}% off"
+                line += ")"
             stock = item.get("stock")
             if isinstance(stock, int) and 0 < stock <= 30:
-                value += f"\nOnly **{stock}** left in stock."
-            value += f"\n[View Product]({item['url']})"
-            deals.add_field(name=f"{index}. {item['name']}"[:256], value=value[:1024], inline=False)
-            if len(deals.fields) >= 6:
-                embeds.append(deals)
-                deals = discord.Embed(color=color)
-        if deals.fields:
-            embeds.append(deals)
+                line += f" — only {stock} left"
+            lines.append(line)
+            if item.get("url"):
+                lines.append(item["url"])
+            lines.append("")
 
-        embeds.append(
-            discord.Embed(
-                title="Don't Miss Out",
-                description=(
-                    "These are the prices listed on the AYANEO store at the time of this post. "
-                    "Limited stock on several models — order soon if you have been waiting.\n\n"
-                    "[Explore more on the AYANEO website](https://www.ayaneo.com/)"
-                ),
-                color=color,
-            )
-        )
-        return embeds
+        messages = []
+        chunk = []
+        for line in lines:
+            pending = "\n".join(chunk + [line])
+            if chunk and len(pending) > 1800:
+                messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
+                chunk = [line]
+            else:
+                chunk.append(line)
+        if chunk:
+            messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
+        return messages
 
     @commands.command(name="ayasale")
     @commands.guild_only()
@@ -256,8 +243,8 @@ class AyaSale(commands.Cog):
             return await ctx.send("Could not find that channel.")
 
         perms = target.permissions_for(ctx.guild.me)
-        if not perms.send_messages or not perms.embed_links:
-            return await ctx.send(f"I need **Send Messages** and **Embed Links** in {target.mention}.")
+        if not perms.send_messages:
+            return await ctx.send(f"I need **Send Messages** in {target.mention}.")
 
         async with ctx.typing():
             products = await self.scrape_store()
@@ -268,8 +255,8 @@ class AyaSale(commands.Cog):
                 "You can still check https://www.ayaneo.com/store manually."
             )
 
-        for embed in self.format_newsletter_embeds(products):
-            await target.send(embed=embed)
+        for block in self.format_copy_blocks(products):
+            await target.send(block)
             await asyncio.sleep(0.4)
 
         if target != ctx.channel:
