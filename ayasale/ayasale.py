@@ -14,6 +14,7 @@ log = logging.getLogger("red.ayasale")
 GOODS_API = "https://www.ayaneo.com/store/getShopifyGoodsList"
 SHOP_JSON = "https://shop.ayaneo.com/products.json"
 STORE_URL = "https://www.ayaneo.com/store"
+HOME_URL = "https://www.ayaneo.com/"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -33,9 +34,14 @@ DEFAULT_HEADER = (
     "\n"
     "**Don't Miss These Deals**"
 )
-DEFAULT_ITEM = (
+OLD_ITEM = (
     "**{n}. {name}**\n"
     "**{price}**{compare}{save}\n"
+    "{stock_line}"
+    "[View Product]({url})"
+)
+DEFAULT_ITEM = (
+    "**{n}. {name}** **{price}**{compare}{save}\n"
     "{stock_line}"
     "[View Product]({url})"
 )
@@ -49,9 +55,8 @@ DEFAULT_FOOTER = (
 PLACEHOLDERS = (
     "Header and footer: `{count}` `{label}` `{store}`\n"
     "Each item: `{n}` `{name}` `{price}` `{original}` `{compare}` `{discount}` "
-    "`{save}` `{percent}` `{stock}` `{stock_line}` `{url}`\n"
-    "Use `\\n` for a new line. Example:\n"
-    "`[p]ayasaleset header 🔥 **Sale**\\n[SHOP THE SALE]({store})`"
+    "`{save}` `{percent}` `{stock}` `{stock_line}` `{url}` `{image}`\n"
+    "Use `\\n` for a new line."
 )
 
 
@@ -81,6 +86,17 @@ def _num(value) -> float:
         return 0.0
 
 
+def _hex(value: int) -> str:
+    return f"#{int(value):06X}"
+
+
+def _parse_color(text: str) -> int:
+    raw = text.strip().lower().removeprefix("#").removeprefix("0x")
+    if not re.fullmatch(r"[0-9a-f]{6}", raw):
+        raise commands.BadArgument("Use a hex color like `#E63946` or `1A1A1A`.")
+    return int(raw, 16)
+
+
 def _render(template: str, mapping: dict) -> str:
     try:
         return template.format_map(_Safe(mapping))
@@ -88,27 +104,23 @@ def _render(template: str, mapping: dict) -> str:
         raise commands.BadArgument(f"Template error: {exc}") from exc
 
 
-def _pack(text: str, fence: bool) -> List[str]:
+def _pack(text: str) -> List[str]:
     lines = text.split("\n")
     messages = []
     chunk: List[str] = []
-    limit = 1800 if fence else 1900
     for line in lines:
         pending = "\n".join(chunk + [line])
-        if chunk and len(pending) > limit:
-            body = "\n".join(chunk).strip()
-            messages.append(f"```\n{body}\n```" if fence else body)
+        if chunk and len(pending) > 1800:
+            messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
             chunk = [line]
         else:
             chunk.append(line)
     if chunk and "\n".join(chunk).strip():
-        body = "\n".join(chunk).strip()
-        messages.append(f"```\n{body}\n```" if fence else body)
-    return messages or ["```\n(empty template)\n```" if fence else "(empty template)"]
+        messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
+    return messages or ["```\n(empty template)\n```"]
 
 
-def _text_embeds(text: str) -> List[discord.Embed]:
-    color = 0x1A1A1A
+def _text_embeds(text: str, color: int) -> List[discord.Embed]:
     blocks = [part.strip() for part in text.split("\n\n") if part.strip()]
     embeds: List[discord.Embed] = []
     buf: List[str] = []
@@ -138,9 +150,17 @@ class AyaSale(commands.Cog):
             header=DEFAULT_HEADER,
             item=DEFAULT_ITEM,
             footer=DEFAULT_FOOTER,
+            title="",
             mode="send",
             ping=None,
             limit=24,
+            banners=1,
+            images=3,
+            color=0x1A1A1A,
+            banner_color=0x1A1A1A,
+            image_color=0x1A1A1A,
+            lowstock=30,
+            minpercent=0,
         )
         self.session: Optional[aiohttp.ClientSession] = None
 
@@ -220,7 +240,7 @@ class AyaSale(commands.Cog):
             "sale": on_sale,
         }
 
-    async def scrape_store(self) -> List[dict]:
+    async def scrape_store(self, minpercent: int = 0) -> List[dict]:
         products: List[dict] = []
         after = ""
         try:
@@ -267,15 +287,21 @@ class AyaSale(commands.Cog):
             seen.add(key)
             unique.append(item)
         unique.sort(key=lambda item: (not item["sale"], -(item.get("percent") or 0), item["name"].lower()))
-        sales = [item for item in unique if item["sale"]]
-        return sales or unique
+        sales = [item for item in unique if item["sale"] and (item.get("percent") or 0) >= minpercent]
+        if minpercent <= 0:
+            return sales or unique
+        return sales
 
     async def build_text(self, guild: discord.Guild, products: List[dict]) -> str:
         conf = self.config.guild(guild)
         header = await conf.header()
         item_tpl = await conf.item()
+        if item_tpl == OLD_ITEM:
+            item_tpl = DEFAULT_ITEM
+            await conf.item.set(DEFAULT_ITEM)
         footer = await conf.footer()
         limit = max(1, min(int(await conf.limit() or 24), 40))
+        lowstock = max(0, min(int(await conf.lowstock() or 30), 500))
         products = products[:limit]
         sale_count = sum(1 for item in products if item["sale"])
         count = sale_count or len(products)
@@ -306,8 +332,13 @@ class AyaSale(commands.Cog):
                     else ""
                 ),
                 "stock": stock_text,
-                "stock_line": f"Only **{stock}** left in stock.\n" if isinstance(stock, int) and 0 < stock <= 30 else "",
+                "stock_line": (
+                    f"Only **{stock}** left in stock.\n"
+                    if isinstance(stock, int) and 0 < stock <= lowstock
+                    else ""
+                ),
                 "url": item.get("url") or STORE_URL,
+                "image": item.get("image") or "",
             }
             blocks.append(_render(item_tpl, mapping).strip())
         blocks.append(_render(footer, shared).strip())
@@ -339,22 +370,18 @@ class AyaSale(commands.Cog):
             return None, None
         return role.mention, discord.AllowedMentions(roles=[role])
 
-    async def random_banner(self) -> Optional[str]:
+    async def collect_banners(self) -> List[str]:
         try:
             session = await self._get_session()
             headers = dict(HEADERS)
             headers["Accept"] = "text/html,application/xhtml+xml"
-            async with session.get(
-                "https://www.ayaneo.com/",
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=20),
-            ) as resp:
+            async with session.get(HOME_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                 if resp.status != 200:
-                    return None
+                    return []
                 html = await resp.text()
         except Exception:
             log.exception("AYANEO banner fetch failed")
-            return None
+            return []
         found = re.findall(r"https?://[^\"'\s>]+\.(?:png|jpe?g|webp)", html, re.I)
         banners = []
         for url in found:
@@ -363,10 +390,15 @@ class AyaSale(commands.Cog):
                 continue
             if any(key in low for key in ("banner", "swiper", "home_page")):
                 banners.append(url)
-        banners = list(dict.fromkeys(banners))
-        return random.choice(banners) if banners else None
+        return list(dict.fromkeys(banners))
+
+    async def _send_embeds(self, target: discord.TextChannel, embeds: List[discord.Embed]):
+        for start in range(0, len(embeds), 10):
+            await target.send(embeds=embeds[start : start + 10])
+            await asyncio.sleep(0.4)
 
     async def _deliver(self, ctx, target, products, mode: str, do_ping: bool):
+        conf = self.config.guild(ctx.guild)
         text = await self.build_text(ctx.guild, products)
         note = None
         if do_ping:
@@ -376,20 +408,51 @@ class AyaSale(commands.Cog):
             else:
                 await target.send(mention, allowed_mentions=allowed)
         if mode == "code":
-            for block in _pack(text, fence=True):
+            for block in _pack(text):
                 await target.send(block, allowed_mentions=discord.AllowedMentions.none())
                 await asyncio.sleep(0.4)
             return note
 
-        banner = await self.random_banner()
-        if banner:
-            cover = discord.Embed(color=0x1A1A1A, url=STORE_URL)
-            cover.set_image(url=banner)
-            await target.send(embed=cover)
-            await asyncio.sleep(0.4)
-        for embed in _text_embeds(text):
-            await target.send(embed=embed)
-            await asyncio.sleep(0.4)
+        banner_color = int(await conf.banner_color())
+        image_color = int(await conf.image_color())
+        text_color = int(await conf.color())
+        banner_count = max(0, min(int(await conf.banners() or 0), 5))
+        image_count = max(0, min(int(await conf.images() or 0), 10))
+        title = (await conf.title() or "").strip()
+        embeds: List[discord.Embed] = []
+
+        if banner_count:
+            pool = await self.collect_banners()
+            if pool:
+                picks = random.sample(pool, min(banner_count, len(pool)))
+                for url in picks:
+                    cover = discord.Embed(color=banner_color, url=STORE_URL)
+                    cover.set_image(url=url)
+                    embeds.append(cover)
+
+        shown = 0
+        for item in products:
+            if shown >= image_count:
+                break
+            if not item.get("image"):
+                continue
+            card = discord.Embed(
+                title=item["name"][:256],
+                url=item.get("url") or STORE_URL,
+                color=image_color,
+            )
+            card.set_image(url=item["image"])
+            embeds.append(card)
+            shown += 1
+
+        text_embeds = _text_embeds(text, text_color)
+        if title and text_embeds:
+            rendered = _render(title, {"count": len(products), "store": STORE_URL, "label": "items"})
+            text_embeds[0].title = rendered[:256]
+            text_embeds[0].url = STORE_URL
+        embeds.extend(text_embeds)
+        if embeds:
+            await self._send_embeds(target, embeds)
         return note
 
     def _is_staff(self, member: discord.Member) -> bool:
@@ -407,7 +470,7 @@ class AyaSale(commands.Cog):
         [p]ayasale #announcements
         [p]ayasale code #announcements ping
 
-        With no extra words this posts embeds: a random banner from ayaneo.com, then the formatted sale text.
+        Posts header banners, device images, then the sale text in embeds.
         `code` posts that same text in a code block for copy and paste.
         Channel targets and pings are staff-only.
         """
@@ -457,7 +520,8 @@ class AyaSale(commands.Cog):
             return await ctx.send(f"I need **Send Messages** and **Embed Links** in {target.mention}.")
 
         async with ctx.typing():
-            products = await self.scrape_store()
+            minpercent = int(await self.config.guild(ctx.guild).minpercent() or 0)
+            products = await self.scrape_store(minpercent)
         if not products:
             return await ctx.send(
                 "No products found. The AYANEO store API did not return any items. "
@@ -477,44 +541,52 @@ class AyaSale(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def ayasaleset(self, ctx: commands.Context):
-        """Edit the sale template, channel, ping, and output mode."""
+        """Configure colors, templates, banners, device images, and how many deals to post."""
         await ctx.send_help()
 
     @ayasaleset.command(name="show")
     async def show_template(self, ctx: commands.Context):
-        """Show the current header, item, and footer templates."""
+        """Show every current setting and template."""
         conf = self.config.guild(ctx.guild)
         ping = await conf.ping()
-        limit = await conf.limit()
         channel_id = await conf.channel()
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         if ping in (None, "off"):
             ping_text = "off"
         elif ping in ("everyone", "here"):
-            ping_text = f"@{ping} (only when you add `ping`)"
+            ping_text = f"@{ping}"
         else:
             role = ctx.guild.get_role(int(ping))
-            ping_text = f"{role.mention} (only when you add `ping`)" if role else "missing role"
-        await ctx.send(
-            f"Limit: **{limit}** · "
-            f"Channel: {channel.mention if channel else 'current'} · Ping: {ping_text}\n"
-            "`[p]ayasale` posts the formatted text. `[p]ayasale code` puts it in a code block.\n"
-            f"{PLACEHOLDERS}"
+            ping_text = role.mention if role else "missing role"
+        panel = discord.Embed(title="AYANEO sale settings", color=int(await conf.color()))
+        panel.add_field(name="Deals to grab", value=str(await conf.limit()), inline=True)
+        panel.add_field(name="Header banners", value=str(await conf.banners()), inline=True)
+        panel.add_field(name="Device images", value=str(await conf.images()), inline=True)
+        panel.add_field(name="Text color", value=_hex(await conf.color()), inline=True)
+        panel.add_field(name="Banner color", value=_hex(await conf.banner_color()), inline=True)
+        panel.add_field(name="Image color", value=_hex(await conf.image_color()), inline=True)
+        panel.add_field(name="Low stock at", value=str(await conf.lowstock()), inline=True)
+        panel.add_field(name="Min percent off", value=str(await conf.minpercent()), inline=True)
+        panel.add_field(name="Ping", value=ping_text, inline=True)
+        panel.add_field(
+            name="Channel",
+            value=channel.mention if channel else "current channel",
+            inline=False,
         )
+        panel.set_footer(text="[p]ayasale posts embeds. [p]ayasale code is the copyable version.")
+        await ctx.send(embed=panel)
+        title = await conf.title()
         for name, value in (
+            ("title", title or "(none)"),
             ("header", await conf.header()),
             ("item", await conf.item()),
             ("footer", await conf.footer()),
         ):
             await ctx.send(f"**{name}**\n```\n{value}\n```")
+        await ctx.send(PLACEHOLDERS)
 
-    async def _set_part(self, ctx: commands.Context, part: str, text: str):
-        text = text.replace("\\n", "\n").strip()
-        if not text:
-            return await ctx.send(f"Give the new {part} text, or `[p]ayasaleset show` to view it.")
-        if len(text) > 1500:
-            return await ctx.send("Keep that template under 1500 characters.")
-        sample = {
+    async def _sample(self):
+        return {
             "count": 1,
             "label": "items are on sale",
             "store": STORE_URL,
@@ -529,13 +601,26 @@ class AyaSale(commands.Cog):
             "stock": 10,
             "stock_line": "Only **10** left in stock.\n",
             "url": STORE_URL,
+            "image": "https://www.ayaneo.com/",
         }
+
+    async def _set_part(self, ctx: commands.Context, part: str, text: str):
+        text = text.replace("\\n", "\n").strip()
+        if part != "title" and not text:
+            return await ctx.send(f"Give the new {part} text, or `[p]ayasaleset show` to view it.")
+        if len(text) > 1500:
+            return await ctx.send("Keep that template under 1500 characters.")
         try:
-            _render(text, sample)
+            _render(text or " ", await self._sample())
         except commands.BadArgument as exc:
             return await ctx.send(str(exc))
         await getattr(self.config.guild(ctx.guild), part).set(text)
-        await ctx.send(f"{part.capitalize()} saved. `[p]ayasale code` posts a copyable version.")
+        await ctx.send(f"{part.capitalize()} saved.")
+
+    @ayasaleset.command(name="title")
+    async def set_title(self, ctx: commands.Context, *, text: str = ""):
+        """Embed title on the sale text. Empty clears it. Placeholders: `{count}` `{store}`."""
+        await self._set_part(ctx, "title", text)
 
     @ayasaleset.command(name="header")
     async def set_header(self, ctx: commands.Context, *, text: str = ""):
@@ -544,7 +629,7 @@ class AyaSale(commands.Cog):
 
     @ayasaleset.command(name="item")
     async def set_item(self, ctx: commands.Context, *, text: str = ""):
-        """Set the per-product block."""
+        """Set the per-product line. Name and price sit together by default."""
         await self._set_part(ctx, "item", text)
 
     @ayasaleset.command(name="footer")
@@ -552,35 +637,103 @@ class AyaSale(commands.Cog):
         """Set the footer."""
         await self._set_part(ctx, "footer", text)
 
+    @ayasaleset.command(name="color")
+    async def set_color(self, ctx: commands.Context, which: str, hexcode: str = ""):
+        """
+        Set an embed color.
+
+        `[p]ayasaleset color text #E63946`
+        `[p]ayasaleset color banner #111111`
+        `[p]ayasaleset color image #222222`
+        `[p]ayasaleset color all #1A1A1A`
+        `[p]ayasaleset color #E63946` sets the text color.
+        """
+        names = {"text": "color", "banner": "banner_color", "image": "image_color", "images": "image_color"}
+        if not hexcode:
+            hexcode = which
+            which = "text"
+        which = which.lower()
+        try:
+            if which == "all":
+                value = _parse_color(hexcode)
+                conf = self.config.guild(ctx.guild)
+                await conf.color.set(value)
+                await conf.banner_color.set(value)
+                await conf.image_color.set(value)
+                return await ctx.send(f"All embed colors set to `{_hex(value)}`.")
+            key = names.get(which)
+            if key is None:
+                return await ctx.send("Use `text`, `banner`, `image`, or `all`.")
+            value = _parse_color(hexcode)
+        except commands.BadArgument as exc:
+            return await ctx.send(str(exc))
+        await getattr(self.config.guild(ctx.guild), key).set(value)
+        await ctx.send(f"{which.capitalize()} color set to `{_hex(value)}`.")
+
+    @ayasaleset.command(name="limit")
+    async def set_limit(self, ctx: commands.Context, limit: int):
+        """How many deals to include, from 1 to 40."""
+        if not 1 <= limit <= 40:
+            return await ctx.send("Use a number from 1 to 40.")
+        await self.config.guild(ctx.guild).limit.set(limit)
+        await ctx.send(f"Deals to grab set to **{limit}**.")
+
+    @ayasaleset.command(name="banners")
+    async def set_banners(self, ctx: commands.Context, count: int):
+        """How many random ayaneo.com header banners to post, from 0 to 5."""
+        if not 0 <= count <= 5:
+            return await ctx.send("Use a number from 0 to 5.")
+        await self.config.guild(ctx.guild).banners.set(count)
+        await ctx.send(f"Header banners to grab set to **{count}**.")
+
+    @ayasaleset.command(name="images")
+    async def set_images(self, ctx: commands.Context, count: int):
+        """How many device images to post from the deals, from 0 to 10."""
+        if not 0 <= count <= 10:
+            return await ctx.send("Use a number from 0 to 10.")
+        await self.config.guild(ctx.guild).images.set(count)
+        await ctx.send(f"Device images to grab set to **{count}**.")
+
+    @ayasaleset.command(name="lowstock")
+    async def set_lowstock(self, ctx: commands.Context, count: int):
+        """Show the stock line when this many or fewer are left. 0 hides it."""
+        if not 0 <= count <= 500:
+            return await ctx.send("Use a number from 0 to 500.")
+        await self.config.guild(ctx.guild).lowstock.set(count)
+        await ctx.send(f"Low-stock line shows at **{count}** or fewer.")
+
+    @ayasaleset.command(name="minpercent")
+    async def set_minpercent(self, ctx: commands.Context, percent: int):
+        """Only include deals at least this percent off. 0 keeps every sale."""
+        if not 0 <= percent <= 90:
+            return await ctx.send("Use a number from 0 to 90.")
+        await self.config.guild(ctx.guild).minpercent.set(percent)
+        await ctx.send(f"Minimum discount set to **{percent}%**.")
+
     @ayasaleset.command(name="reset")
     async def reset_template(self, ctx: commands.Context):
-        """Restore the default header, item, footer, mode, limit, and ping."""
+        """Restore templates, colors, counts, and ping. The channel is left alone."""
         conf = self.config.guild(ctx.guild)
         await conf.header.set(DEFAULT_HEADER)
         await conf.item.set(DEFAULT_ITEM)
         await conf.footer.set(DEFAULT_FOOTER)
+        await conf.title.set("")
         await conf.mode.set("send")
         await conf.ping.clear()
         await conf.limit.set(24)
-        await ctx.send("Template reset. The default channel was left as it is.")
-
-    @ayasaleset.command(name="mode")
-    async def set_mode(self, ctx: commands.Context, mode: str = ""):
-        """No longer used. `[p]ayasale` is live text. `[p]ayasale code` is the code block."""
-        await ctx.send("`[p]ayasale` posts the formatted text. `[p]ayasale code` puts that same text in a code block.")
-
-    @ayasaleset.command(name="limit")
-    async def set_limit(self, ctx: commands.Context, limit: int):
-        """How many products to include, from 1 to 40."""
-        if not 1 <= limit <= 40:
-            return await ctx.send("Use a number from 1 to 40.")
-        await self.config.guild(ctx.guild).limit.set(limit)
-        await ctx.send(f"Limit set to **{limit}**.")
+        await conf.banners.set(1)
+        await conf.images.set(3)
+        await conf.color.set(0x1A1A1A)
+        await conf.banner_color.set(0x1A1A1A)
+        await conf.image_color.set(0x1A1A1A)
+        await conf.lowstock.set(30)
+        await conf.minpercent.set(0)
+        await ctx.send("Settings reset. The default channel was left as it is.")
 
     @ayasaleset.command(name="ping")
     async def set_ping(self, ctx: commands.Context, target: str = ""):
         """
-        Who to ping when a send includes `ping`. Off by default.
+        Who to ping when a post includes `ping`. Off by default.
 
         `[p]ayasaleset ping off`
         `[p]ayasaleset ping @Deals`
@@ -593,12 +746,12 @@ class AyaSale(commands.Cog):
         low = target.lower()
         if low in {"everyone", "here"}:
             await self.config.guild(ctx.guild).ping.set(low)
-            return await ctx.send(f"Ping set to @{low}. It is only used when you add `ping` to a send.")
+            return await ctx.send(f"Ping set to @{low}. It is only used when you add `ping`.")
         if not ctx.message.role_mentions:
             return await ctx.send("Mention a role, or use `here`, `everyone`, or `off`.")
         role = ctx.message.role_mentions[0]
         await self.config.guild(ctx.guild).ping.set(str(role.id))
-        await ctx.send(f"Ping set to {role.mention}. It is only used when you add `ping` to a send.")
+        await ctx.send(f"Ping set to {role.mention}. It is only used when you add `ping`.")
 
     @ayasaleset.command(name="channel")
     async def set_channel(self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None):
