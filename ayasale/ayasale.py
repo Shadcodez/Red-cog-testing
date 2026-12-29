@@ -1,6 +1,8 @@
 import aiohttp
 import asyncio
 import logging
+import random
+import re
 from typing import List, Optional, Union
 from urllib.parse import urlencode
 
@@ -103,6 +105,26 @@ def _pack(text: str, fence: bool) -> List[str]:
         body = "\n".join(chunk).strip()
         messages.append(f"```\n{body}\n```" if fence else body)
     return messages or ["```\n(empty template)\n```" if fence else "(empty template)"]
+
+
+def _text_embeds(text: str) -> List[discord.Embed]:
+    color = 0x1A1A1A
+    blocks = [part.strip() for part in text.split("\n\n") if part.strip()]
+    embeds: List[discord.Embed] = []
+    buf: List[str] = []
+    size = 0
+    for block in blocks:
+        extra = len(block) + (2 if buf else 0)
+        if buf and size + extra > 3800:
+            embeds.append(discord.Embed(description="\n\n".join(buf)[:4096], color=color))
+            buf = [block[:4096]]
+            size = len(buf[0])
+        else:
+            buf.append(block[:4096])
+            size += extra
+    if buf:
+        embeds.append(discord.Embed(description="\n\n".join(buf)[:4096], color=color))
+    return embeds
 
 
 class AyaSale(commands.Cog):
@@ -317,6 +339,33 @@ class AyaSale(commands.Cog):
             return None, None
         return role.mention, discord.AllowedMentions(roles=[role])
 
+    async def random_banner(self) -> Optional[str]:
+        try:
+            session = await self._get_session()
+            headers = dict(HEADERS)
+            headers["Accept"] = "text/html,application/xhtml+xml"
+            async with session.get(
+                "https://www.ayaneo.com/",
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                html = await resp.text()
+        except Exception:
+            log.exception("AYANEO banner fetch failed")
+            return None
+        found = re.findall(r"https?://[^\"'\s>]+\.(?:png|jpe?g|webp)", html, re.I)
+        banners = []
+        for url in found:
+            low = url.lower()
+            if "logo" in low or "icon" in low:
+                continue
+            if any(key in low for key in ("banner", "swiper", "home_page")):
+                banners.append(url)
+        banners = list(dict.fromkeys(banners))
+        return random.choice(banners) if banners else None
+
     async def _deliver(self, ctx, target, products, mode: str, do_ping: bool):
         text = await self.build_text(ctx.guild, products)
         note = None
@@ -326,8 +375,20 @@ class AyaSale(commands.Cog):
                 note = "No ping is set. Use `[p]ayasaleset ping @role`, `here`, or `everyone`."
             else:
                 await target.send(mention, allowed_mentions=allowed)
-        for block in _pack(text, fence=mode == "code"):
-            await target.send(block, allowed_mentions=discord.AllowedMentions.none())
+        if mode == "code":
+            for block in _pack(text, fence=True):
+                await target.send(block, allowed_mentions=discord.AllowedMentions.none())
+                await asyncio.sleep(0.4)
+            return note
+
+        banner = await self.random_banner()
+        if banner:
+            cover = discord.Embed(color=0x1A1A1A, url=STORE_URL)
+            cover.set_image(url=banner)
+            await target.send(embed=cover)
+            await asyncio.sleep(0.4)
+        for embed in _text_embeds(text):
+            await target.send(embed=embed)
             await asyncio.sleep(0.4)
         return note
 
@@ -346,7 +407,7 @@ class AyaSale(commands.Cog):
         [p]ayasale #announcements
         [p]ayasale code #announcements ping
 
-        With no extra words this posts live formatted text.
+        With no extra words this posts embeds: a random banner from ayaneo.com, then the formatted sale text.
         `code` posts that same text in a code block for copy and paste.
         Channel targets and pings are staff-only.
         """
@@ -392,8 +453,8 @@ class AyaSale(commands.Cog):
             return await ctx.send("Could not find that channel.")
 
         perms = target.permissions_for(ctx.guild.me)
-        if not perms.send_messages:
-            return await ctx.send(f"I need **Send Messages** in {target.mention}.")
+        if not perms.send_messages or (mode != "code" and not perms.embed_links):
+            return await ctx.send(f"I need **Send Messages** and **Embed Links** in {target.mention}.")
 
         async with ctx.typing():
             products = await self.scrape_store()
