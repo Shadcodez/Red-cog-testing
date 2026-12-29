@@ -1,7 +1,7 @@
 import aiohttp
 import asyncio
 import logging
-from typing import Dict, List, Optional, Union
+from typing import List, Optional, Union
 from urllib.parse import urlencode
 
 import discord
@@ -11,15 +11,51 @@ log = logging.getLogger("red.ayasale")
 
 GOODS_API = "https://www.ayaneo.com/store/getShopifyGoodsList"
 SHOP_JSON = "https://shop.ayaneo.com/products.json"
+STORE_URL = "https://www.ayaneo.com/store"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     ),
     "Accept": "application/json, text/plain, */*",
-    "Referer": "https://www.ayaneo.com/store",
+    "Referer": STORE_URL,
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+DEFAULT_HEADER = (
+    "**Dear AYANEO Fans,**\n"
+    "Live prices from the official store. **{count}** {label} right now. "
+    "Stock moves fast — once a deal is gone, it is gone.\n"
+    "\n"
+    "[SHOP THE SALE]({store})\n"
+    "\n"
+    "**Don't Miss These Deals**"
+)
+DEFAULT_ITEM = (
+    "**{n}. {name}**\n"
+    "**{price}**{compare}{save}\n"
+    "{stock_line}"
+    "[View Product]({url})"
+)
+DEFAULT_FOOTER = (
+    "**Don't Miss Out**\n"
+    "These are the prices listed on the AYANEO store at the time of this post. "
+    "Limited stock on several models — order soon if you have been waiting.\n"
+    "\n"
+    "[Explore more on the AYANEO website](https://www.ayaneo.com/)"
+)
+PLACEHOLDERS = (
+    "Header and footer: `{count}` `{label}` `{store}`\n"
+    "Each item: `{n}` `{name}` `{price}` `{original}` `{compare}` `{discount}` "
+    "`{save}` `{percent}` `{stock}` `{stock_line}` `{url}`\n"
+    "Use `\\n` for a new line. Example:\n"
+    "`[p]ayasaleset header 🔥 **Sale**\\n[SHOP THE SALE]({store})`"
+)
+
+
+class _Safe(dict):
+    def __missing__(self, key):
+        return "{" + key + "}"
 
 
 def _money(value) -> Optional[str]:
@@ -43,13 +79,47 @@ def _num(value) -> float:
         return 0.0
 
 
+def _render(template: str, mapping: dict) -> str:
+    try:
+        return template.format_map(_Safe(mapping))
+    except (ValueError, IndexError) as exc:
+        raise commands.BadArgument(f"Template error: {exc}") from exc
+
+
+def _pack(text: str, fence: bool) -> List[str]:
+    lines = text.split("\n")
+    messages = []
+    chunk: List[str] = []
+    limit = 1800 if fence else 1900
+    for line in lines:
+        pending = "\n".join(chunk + [line])
+        if chunk and len(pending) > limit:
+            body = "\n".join(chunk).strip()
+            messages.append(f"```\n{body}\n```" if fence else body)
+            chunk = [line]
+        else:
+            chunk.append(line)
+    if chunk and "\n".join(chunk).strip():
+        body = "\n".join(chunk).strip()
+        messages.append(f"```\n{body}\n```" if fence else body)
+    return messages or ["```\n(empty template)\n```" if fence else "(empty template)"]
+
+
 class AyaSale(commands.Cog):
-    """Scrape the AYANEO store and post sale updates."""
+    """Scrape the AYANEO store and post sale updates from an editable template."""
 
     def __init__(self, bot):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=9876543210123, force_registration=True)
-        self.config.register_guild(channel=None)
+        self.config.register_guild(
+            channel=None,
+            header=DEFAULT_HEADER,
+            item=DEFAULT_ITEM,
+            footer=DEFAULT_FOOTER,
+            mode="copy",
+            ping=None,
+            limit=24,
+        )
         self.session: Optional[aiohttp.ClientSession] = None
 
     def cog_unload(self):
@@ -123,7 +193,7 @@ class AyaSale(commands.Cog):
             "discount": _money(save) if on_sale else None,
             "percent": percent,
             "stock": None,
-            "url": f"https://shop.ayaneo.com/products/{handle}" if handle else "https://www.ayaneo.com/store",
+            "url": f"https://shop.ayaneo.com/products/{handle}" if handle else STORE_URL,
             "image": image,
             "sale": on_sale,
         }
@@ -176,87 +246,149 @@ class AyaSale(commands.Cog):
             unique.append(item)
         unique.sort(key=lambda item: (not item["sale"], -(item.get("percent") or 0), item["name"].lower()))
         sales = [item for item in unique if item["sale"]]
-        return (sales or unique)[:24]
+        return sales or unique
 
-    def format_copy_blocks(self, products: List[dict]) -> List[str]:
+    async def build_text(self, guild: discord.Guild, products: List[dict]) -> str:
+        conf = self.config.guild(guild)
+        header = await conf.header()
+        item_tpl = await conf.item()
+        footer = await conf.footer()
+        limit = max(1, min(int(await conf.limit() or 24), 40))
+        products = products[:limit]
         sale_count = sum(1 for item in products if item["sale"])
-        label = "items are on sale" if sale_count else "products are listed"
-        lines = [
-            "**Dear AYANEO Fans,**",
-            (
-                f"Live prices from the official store. **{sale_count or len(products)}** "
-                f"{label} right now. "
-                "Stock moves fast — once a deal is gone, it is gone."
-            ),
-            "",
-            "[SHOP THE SALE](https://www.ayaneo.com/store)",
-            "",
-            "**Don't Miss These Deals**",
-            "",
-        ]
+        count = sale_count or len(products)
+        shared = {
+            "count": count,
+            "label": "items are on sale" if sale_count else "products are listed",
+            "store": STORE_URL,
+        }
+        blocks = [_render(header, shared).strip()]
         for index, item in enumerate(products, start=1):
-            lines.append(f"**{index}. {item['name']}**")
-            value = f"**{item['price']}**"
-            if item.get("original_price"):
-                value += f" ~~{item['original_price']}~~"
-            if item.get("discount"):
-                value += f" (Save {item['discount']}"
-                if item.get("percent"):
-                    value += f" · {item['percent']}% off"
-                value += ")"
-            lines.append(value)
+            original = item.get("original_price") or ""
+            discount = item.get("discount") or ""
+            percent = item.get("percent") or 0
             stock = item.get("stock")
-            if isinstance(stock, int) and 0 < stock <= 30:
-                lines.append(f"Only **{stock}** left in stock.")
-            if item.get("url"):
-                lines.append(f"[View Product]({item['url']})")
-            lines.append("")
-        lines.extend(
-            [
-                "**Don't Miss Out**",
-                (
-                    "These are the prices listed on the AYANEO store at the time of this post. "
-                    "Limited stock on several models — order soon if you have been waiting."
+            stock_text = stock if isinstance(stock, int) else ""
+            mapping = {
+                **shared,
+                "n": index,
+                "name": item["name"],
+                "price": item["price"],
+                "original": original,
+                "compare": f" ~~{original}~~" if original else "",
+                "discount": discount,
+                "percent": percent,
+                "save": (
+                    f" (Save {discount}" + (f" · {percent}% off" if percent else "") + ")"
+                    if discount
+                    else ""
                 ),
-                "",
-                "[Explore more on the AYANEO website](https://www.ayaneo.com/)",
-            ]
-        )
+                "stock": stock_text,
+                "stock_line": f"Only **{stock}** left in stock.\n" if isinstance(stock, int) and 0 < stock <= 30 else "",
+                "url": item.get("url") or STORE_URL,
+            }
+            blocks.append(_render(item_tpl, mapping).strip())
+        blocks.append(_render(footer, shared).strip())
+        return "\n\n".join(part for part in blocks if part)
 
-        messages = []
-        chunk = []
-        for line in lines:
-            pending = "\n".join(chunk + [line])
-            if chunk and len(pending) > 1800:
-                messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
-                chunk = [line]
+    def _resolve_channel(self, ctx: commands.Context, token: str) -> Optional[discord.TextChannel]:
+        token = token.strip()
+        if token.startswith("<#") and token.endswith(">"):
+            token = token[2:-1]
+        if token.isdigit():
+            found = ctx.guild.get_channel(int(token))
+            return found if isinstance(found, discord.TextChannel) else None
+        name = token.lstrip("#").lower()
+        for channel in ctx.guild.text_channels:
+            if channel.name.lower() == name:
+                return channel
+        return None
+
+    async def _ping_message(self, guild: discord.Guild):
+        raw = await self.config.guild(guild).ping()
+        if not raw or raw == "off":
+            return None, None
+        if raw == "everyone":
+            return "@everyone", discord.AllowedMentions(everyone=True)
+        if raw == "here":
+            return "@here", discord.AllowedMentions(everyone=True)
+        role = guild.get_role(int(raw))
+        if role is None:
+            return None, None
+        return role.mention, discord.AllowedMentions(roles=[role])
+
+    async def _deliver(self, ctx, target, products, mode: str, do_ping: bool):
+        text = await self.build_text(ctx.guild, products)
+        note = None
+        if do_ping and mode != "send":
+            note = "Pings are only added in send mode. Posted the copyable template without one."
+            do_ping = False
+        if do_ping:
+            mention, allowed = await self._ping_message(ctx.guild)
+            if not mention:
+                note = "No ping is set. Use `[p]ayasaleset ping @role`, `here`, or `everyone`."
             else:
-                chunk.append(line)
-        if chunk:
-            messages.append("```\n" + "\n".join(chunk).strip() + "\n```")
-        return messages
-
+                await target.send(mention, allowed_mentions=allowed)
+        for block in _pack(text, fence=mode != "send"):
+            await target.send(block, allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.sleep(0.4)
+        return note
 
     @commands.command(name="ayasale")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
-    async def ayasale(self, ctx: commands.Context, channel: Optional[Union[discord.TextChannel, int]] = None):
+    async def ayasale(self, ctx: commands.Context, *, text: str = ""):
         """
-        Scrape the AYANEO store and post current deals.
+        Scrape AYANEO sales and post the template.
 
         [p]ayasale
         [p]ayasale #announcements
-        [p]ayasale 1234567890
+        [p]ayasale copy #announcements
+        [p]ayasale send #announcements
+        [p]ayasale send #announcements ping
+        [p]ayasale preview
+
+        `copy` posts the markdown inside a code block. `send` posts it live.
+        `preview` always posts a code block here and never pings.
         """
-        if channel is None:
+        mode = None
+        do_ping = False
+        target = None
+        preview = False
+        unknown = []
+        for token in text.split():
+            low = token.lower()
+            if low in {"copy", "send"} and mode is None:
+                mode = low
+            elif low == "preview" and not preview:
+                preview = True
+            elif low == "ping":
+                do_ping = True
+            elif target is None:
+                found = self._resolve_channel(ctx, token)
+                if found is None:
+                    unknown.append(token)
+                else:
+                    target = found
+            else:
+                unknown.append(token)
+        if unknown:
+            return await ctx.send(
+                "I don't know what to do with: "
+                + ", ".join(f"`{token}`" for token in unknown)
+                + ". Use `copy`, `send`, `preview`, `ping`, or a channel."
+            )
+
+        if preview:
+            target = ctx.channel
+            mode = "copy"
+            do_ping = False
+        elif target is None:
             channel_id = await self.config.guild(ctx.guild).channel()
             target = ctx.guild.get_channel(channel_id) if channel_id else ctx.channel
-        elif isinstance(channel, int):
-            target = ctx.guild.get_channel(channel)
-        else:
-            target = channel
-
-        if not target:
+        if mode is None:
+            mode = await self.config.guild(ctx.guild).mode() or "copy"
+        if not isinstance(target, discord.TextChannel):
             return await ctx.send("Could not find that channel.")
 
         perms = target.permissions_for(ctx.guild.me)
@@ -265,30 +397,155 @@ class AyaSale(commands.Cog):
 
         async with ctx.typing():
             products = await self.scrape_store()
-
         if not products:
             return await ctx.send(
                 "No products found. The AYANEO store API did not return any items. "
-                "You can still check https://www.ayaneo.com/store manually."
+                f"You can still check {STORE_URL} manually."
             )
 
-        for block in self.format_copy_blocks(products):
-            await target.send(block)
-            await asyncio.sleep(0.4)
-
+        note = await self._deliver(ctx, target, products, mode, do_ping)
+        bits = []
         if target != ctx.channel:
-            await ctx.send(f"Sale update posted to {target.mention} ({len(products)} items).")
+            bits.append(f"Posted to {target.mention} ({mode}, {len(products)} scraped).")
+        if note:
+            bits.append(note)
+        if bits:
+            await ctx.send(" ".join(bits))
 
     @commands.group(name="ayasaleset", invoke_without_command=True)
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def ayasaleset(self, ctx: commands.Context):
-        """Settings for the AYANEO sale scraper."""
+        """Edit the sale template, channel, ping, and output mode."""
         await ctx.send_help()
+
+    @ayasaleset.command(name="show")
+    async def show_template(self, ctx: commands.Context):
+        """Show the current header, item, and footer templates."""
+        conf = self.config.guild(ctx.guild)
+        mode = await conf.mode()
+        ping = await conf.ping()
+        limit = await conf.limit()
+        channel_id = await conf.channel()
+        channel = ctx.guild.get_channel(channel_id) if channel_id else None
+        if ping in (None, "off"):
+            ping_text = "off"
+        elif ping in ("everyone", "here"):
+            ping_text = f"@{ping} (only when you add `ping`)"
+        else:
+            role = ctx.guild.get_role(int(ping))
+            ping_text = f"{role.mention} (only when you add `ping`)" if role else "missing role"
+        await ctx.send(
+            f"Mode: **{mode}** · Limit: **{limit}** · "
+            f"Channel: {channel.mention if channel else 'current'} · Ping: {ping_text}\n"
+            f"{PLACEHOLDERS}"
+        )
+        for name, value in (
+            ("header", await conf.header()),
+            ("item", await conf.item()),
+            ("footer", await conf.footer()),
+        ):
+            await ctx.send(f"**{name}**\n```\n{value}\n```")
+
+    async def _set_part(self, ctx: commands.Context, part: str, text: str):
+        text = text.replace("\\n", "\n").strip()
+        if not text:
+            return await ctx.send(f"Give the new {part} text, or `[p]ayasaleset show` to view it.")
+        if len(text) > 1500:
+            return await ctx.send("Keep that template under 1500 characters.")
+        sample = {
+            "count": 1,
+            "label": "items are on sale",
+            "store": STORE_URL,
+            "n": 1,
+            "name": "Sample",
+            "price": "$1",
+            "original": "$2",
+            "compare": " ~~$2~~",
+            "discount": "$1",
+            "save": " (Save $1 · 50% off)",
+            "percent": 50,
+            "stock": 10,
+            "stock_line": "Only **10** left in stock.\n",
+            "url": STORE_URL,
+        }
+        try:
+            _render(text, sample)
+        except commands.BadArgument as exc:
+            return await ctx.send(str(exc))
+        await getattr(self.config.guild(ctx.guild), part).set(text)
+        await ctx.send(f"{part.capitalize()} saved. `[p]ayasale preview` posts it here as a code block.")
+
+    @ayasaleset.command(name="header")
+    async def set_header(self, ctx: commands.Context, *, text: str = ""):
+        """Set the header. Example: `[p]ayasaleset header 🔥 [SHOP THE SALE]({store})`"""
+        await self._set_part(ctx, "header", text)
+
+    @ayasaleset.command(name="item")
+    async def set_item(self, ctx: commands.Context, *, text: str = ""):
+        """Set the per-product block."""
+        await self._set_part(ctx, "item", text)
+
+    @ayasaleset.command(name="footer")
+    async def set_footer(self, ctx: commands.Context, *, text: str = ""):
+        """Set the footer."""
+        await self._set_part(ctx, "footer", text)
+
+    @ayasaleset.command(name="reset")
+    async def reset_template(self, ctx: commands.Context):
+        """Restore the default header, item, footer, mode, limit, and ping."""
+        conf = self.config.guild(ctx.guild)
+        await conf.header.set(DEFAULT_HEADER)
+        await conf.item.set(DEFAULT_ITEM)
+        await conf.footer.set(DEFAULT_FOOTER)
+        await conf.mode.set("copy")
+        await conf.ping.clear()
+        await conf.limit.set(24)
+        await ctx.send("Template reset. The default channel was left as it is.")
+
+    @ayasaleset.command(name="mode")
+    async def set_mode(self, ctx: commands.Context, mode: str):
+        """Default output: `copy` (code block) or `send` (live markdown)."""
+        mode = mode.lower()
+        if mode not in {"copy", "send"}:
+            return await ctx.send("Use `copy` or `send`.")
+        await self.config.guild(ctx.guild).mode.set(mode)
+        await ctx.send(f"Default mode set to **{mode}**.")
+
+    @ayasaleset.command(name="limit")
+    async def set_limit(self, ctx: commands.Context, limit: int):
+        """How many products to include, from 1 to 40."""
+        if not 1 <= limit <= 40:
+            return await ctx.send("Use a number from 1 to 40.")
+        await self.config.guild(ctx.guild).limit.set(limit)
+        await ctx.send(f"Limit set to **{limit}**.")
+
+    @ayasaleset.command(name="ping")
+    async def set_ping(self, ctx: commands.Context, target: str = ""):
+        """
+        Who to ping when a send includes `ping`. Off by default.
+
+        `[p]ayasaleset ping off`
+        `[p]ayasaleset ping @Deals`
+        `[p]ayasaleset ping here`
+        `[p]ayasaleset ping everyone`
+        """
+        if not target or target.lower() in {"off", "none", "clear"}:
+            await self.config.guild(ctx.guild).ping.clear()
+            return await ctx.send("Ping cleared. Posts will not mention anyone.")
+        low = target.lower()
+        if low in {"everyone", "here"}:
+            await self.config.guild(ctx.guild).ping.set(low)
+            return await ctx.send(f"Ping set to @{low}. It is only used when you add `ping` to a send.")
+        if not ctx.message.role_mentions:
+            return await ctx.send("Mention a role, or use `here`, `everyone`, or `off`.")
+        role = ctx.message.role_mentions[0]
+        await self.config.guild(ctx.guild).ping.set(str(role.id))
+        await ctx.send(f"Ping set to {role.mention}. It is only used when you add `ping` to a send.")
 
     @ayasaleset.command(name="channel")
     async def set_channel(self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None):
-        """Set the default channel for [p]ayasale. Leave empty to clear."""
+        """Set the default channel for `[p]ayasale`. Leave empty to clear."""
         if channel is None:
             await self.config.guild(ctx.guild).channel.clear()
             await ctx.send("Default channel cleared. `[p]ayasale` will post in the current channel.")
