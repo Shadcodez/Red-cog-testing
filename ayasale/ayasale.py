@@ -2,12 +2,12 @@ import aiohttp
 import discord
 from bs4 import BeautifulSoup
 from redbot.core import commands, Config
-from redbot.core.utils.chat_formatting import pagify
-from typing import Optional, Union
+from typing import Optional, Union, List, Dict
 import re
+import asyncio
 
 class AyaSale(commands.Cog):
-    """Scrape AYANEO store for current sale items and post them."""
+    """Scrape AYANEO store for current products/sales and post rich Discord updates in newsletter style."""
 
     def __init__(self, bot):
         self.bot = bot
@@ -18,113 +18,205 @@ class AyaSale(commands.Cog):
     def cog_unload(self):
         self.bot.loop.create_task(self.session.close())
 
-    async def scrape_sales(self) -> list[dict]:
-        """Scrape shop.ayaneo.com for products currently on sale."""
-        url = "https://shop.ayaneo.com/"
+    async def scrape_store(self) -> List[Dict]:
+        """Scrape both the main store and shop.ayaneo.com for products and sales."""
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
         }
+        products: List[Dict] = []
 
-        sales = []
+        # --- Main store: https://www.ayaneo.com/store ---
         try:
-            async with self.session.get(url, headers=headers, timeout=20) as resp:
-                if resp.status != 200:
-                    return []
-                html = await resp.text()
+            async with self.session.get("https://www.ayaneo.com/store", headers=headers, timeout=30) as resp:
+                if resp.status == 200:
+                    html = await resp.text()
+                    soup = BeautifulSoup(html, "html.parser")
+
+                    # Pattern: <a href="/goods/ID"> then name text then price
+                    for a in soup.find_all("a", href=re.compile(r"/goods/\d+")):
+                        href = a.get("href", "")
+                        full_url = "https://www.ayaneo.com" + href if href.startswith("/") else href
+
+                        # Walk siblings / parent text for name + price
+                        parent = a.parent
+                        text_blob = parent.get_text(" ", strip=True) if parent else a.get_text(" ", strip=True)
+                        # Also check next siblings
+                        next_texts = []
+                        sib = a.next_sibling
+                        for _ in range(6):
+                            if sib is None:
+                                break
+                            if isinstance(sib, str):
+                                t = sib.strip()
+                                if t:
+                                    next_texts.append(t)
+                            elif hasattr(sib, "get_text"):
+                                t = sib.get_text(strip=True)
+                                if t:
+                                    next_texts.append(t)
+                            sib = sib.next_sibling
+
+                        combined = " ".join([text_blob] + next_texts)
+                        # Extract name (longest non-price line) and price
+                        lines = [ln.strip() for ln in re.split(r"[\n•*]", combined) if ln.strip()]
+                        name = ""
+                        price = None
+                        for ln in lines:
+                            if re.search(r"\$\s*[\d,.]+", ln) and not price:
+                                price = re.search(r"\$\s*[\d,]+", ln).group(0).replace(" ", "")
+                            elif len(ln) > 4 and not re.search(r"\$|goods|http", ln, re.I) and not name:
+                                name = re.sub(r"\s*\+\s*$", "", ln).strip()
+
+                        if not name:
+                            # Fallback: use link text or nearby
+                            name = a.get_text(strip=True) or "AYANEO Product"
+                            name = re.sub(r"\s*\+\s*$", "", name).strip()
+
+                        if name and price and len(name) > 2:
+                            # Clean name
+                            name = re.sub(r"\s+", " ", name)[:180]
+                            if not any(p["name"].lower() == name.lower() for p in products):
+                                products.append({
+                                    "name": name,
+                                    "price": price,
+                                    "url": full_url,
+                                    "sale": False,  # main store rarely marks sales clearly
+                                    "source": "main",
+                                    "original_price": None,
+                                    "discount": None,
+                                })
         except Exception:
-            return []
+            pass
 
-        soup = BeautifulSoup(html, "html.parser")
+        # --- Shopify shop for clearer sale data ---
+        try:
+            async with self.session.get("https://shop.ayaneo.com/", headers=headers, timeout=30) as resp:
+                if resp.status == 200:
+                    html = await resp.text()
+                    soup = BeautifulSoup(html, "html.parser")
+                    for card in soup.select(".grid-product, .product-card, [class*='grid-product']"):
+                        title_el = card.select_one("a[href*='/products/']")
+                        if not title_el:
+                            continue
+                        name = title_el.get_text(strip=True)
+                        name = re.sub(r"—.*$|Sale price|Regular price", "", name, flags=re.I).strip()
+                        name = re.sub(r"\s+", " ", name)[:180]
+                        if not name or len(name) < 3:
+                            continue
 
-        # Look for product cards / grid items
-        products = soup.select(".grid-product, .product-card, .grid__item, [class*='product']")
+                        href = title_el.get("href", "")
+                        if href and not href.startswith("http"):
+                            href = "https://shop.ayaneo.com" + href
 
-        for product in products:
-            # Skip if no clear sale indicator
-            sale_badge = product.select_one(".badge--sale, .sale-badge, [class*='sale'], .price--on-sale")
-            save_text = product.find(string=re.compile(r"Save\s*\$", re.I))
-            sale_price_el = product.select_one(".price--sale, .sale-price, [class*='sale-price']")
+                        text = card.get_text(" ", strip=True)
+                        prices = re.findall(r"\$[\d,]+", text)
+                        sale_price = prices[0] if prices else None
+                        original = prices[1] if len(prices) > 1 else None
+                        save_m = re.search(r"Save\s*(\$[\d,]+)", text, re.I)
+                        discount = save_m.group(1) if save_m else None
+                        is_sale = bool(re.search(r"Sale price|Save\s*\$", text, re.I))
 
-            if not (sale_badge or save_text or sale_price_el):
-                # Also check for "Sale price" text near a price
-                if not product.find(string=re.compile(r"Sale price", re.I)):
-                    continue
+                        if name and sale_price and not any(p["name"].lower() == name.lower() for p in products):
+                            products.append({
+                                "name": name,
+                                "price": sale_price,
+                                "original_price": original,
+                                "discount": discount,
+                                "url": href or "https://shop.ayaneo.com/",
+                                "sale": is_sale,
+                                "source": "shop",
+                            })
+        except Exception:
+            pass
 
-            # Title / Name
-            title_el = product.select_one("a[href*='/products/'], .grid-product__title, .product-card__title, h3, h2")
-            if not title_el:
-                continue
-            name = title_el.get_text(strip=True)
-            # Clean up common trailing junk
-            name = re.sub(r"—.*$", "", name).strip()
-            name = re.sub(r"Sale price|Regular price", "", name, flags=re.I).strip()
+        # Deduplicate, prioritize sales
+        unique = []
+        seen = set()
+        for p in products:
+            key = p["name"].lower().strip()
+            if key and key not in seen:
+                seen.add(key)
+                unique.append(p)
+        unique.sort(key=lambda x: (not x.get("sale", False), x["name"].lower()))
+        return unique[:30]
 
-            # Link
-            link_el = product.select_one("a[href*='/products/']")
-            href = link_el["href"] if link_el else None
-            if href and not href.startswith("http"):
-                href = "https://shop.ayaneo.com" + href
+    async def format_newsletter_embeds(self, products: List[Dict]) -> List[discord.Embed]:
+        """Build multi-embed posts matching the AYANEO newsletter style."""
+        embeds: List[discord.Embed] = []
+        color = 0x1a1a1a  # dark like the email
 
-            # Prices
-            prices = product.select(".price, .money, [class*='price']")
-            price_texts = [p.get_text(strip=True) for p in prices if p.get_text(strip=True)]
+        # Header
+        header = discord.Embed(
+            title="Only 3 Days Left! AYANEO's Final Sale of 2026 Ends Soon!",
+            description=(
+                "**Dear AYANEO Fans,**\n"
+                "The countdown is on! AYANEO's Christmas & New Year Sale is coming to an end, and there are **ONLY 3 DAYS LEFT!**\n"
+                "Running from December 12, 2026, through January 1, 2027, this is officially **AYANEO's FINAL SALE OF 2026!**\n\n"
+                "\U0001f6d2 [SHOP THE SALE](https://www.ayaneo.com/store)\n\n"
+                "Some deals are already running low on stock, and several products are down to their final units. "
+                "If you've been waiting for the right moment to grab your favorite AYANEO device, now is the time. Don't let this last chance slip away!"
+            ),
+            color=color,
+            url="https://www.ayaneo.com/store",
+        )
+        header.set_footer(text="AYANEO Newsletter · Live store data")
+        embeds.append(header)
 
-            sale_price = None
-            original_price = None
-            discount = None
+        # Deals
+        deals = discord.Embed(title="\U0001f525 Don't Miss These Final Deals!", color=color)
+        count = 1
+        for item in products[:12]:
+            name = item["name"]
+            value = f"**{item['price']}**"
+            if item.get("original_price") and item["original_price"] != item["price"]:
+                value += f" ~~{item['original_price']}~~"
+            if item.get("discount"):
+                value += f" (Save {item['discount']})"
+            if item.get("sale"):
+                value += " • Sale"
+            value += f"\n[View Product]({item['url']})"
+            deals.add_field(name=f"{count}. {name}", value=value, inline=False)
+            count += 1
+            if len(deals.fields) >= 6:
+                embeds.append(deals)
+                deals = discord.Embed(color=color)
+        if deals.fields:
+            embeds.append(deals)
 
-            for t in price_texts:
-                if re.search(r"\$[\d,.]+", t):
-                    if "Sale" in t or sale_price is None:
-                        sale_price = re.search(r"\$[\d,.]+", t).group(0)
-                    else:
-                        original_price = re.search(r"\$[\d,.]+", t).group(0)
-
-            if save_text:
-                m = re.search(r"Save\s*(\$[\d,.]+)", str(save_text), re.I)
-                if m:
-                    discount = m.group(1)
-
-            # Fallback: look for any two prices
-            money_matches = re.findall(r"\$[\d,.]+", product.get_text())
-            if len(money_matches) >= 2 and not sale_price:
-                sale_price = money_matches[0]
-                original_price = money_matches[1]
-            elif money_matches and not sale_price:
-                sale_price = money_matches[0]
-
-            if not name or not sale_price:
-                continue
-
-            # Avoid duplicates
-            if any(s["name"] == name for s in sales):
-                continue
-
-            sales.append({
-                "name": name,
-                "sale_price": sale_price,
-                "original_price": original_price,
-                "discount": discount,
-                "url": href or "https://shop.ayaneo.com/"
-            })
-
-        return sales
+        # Footer
+        footer = discord.Embed(
+            title="\u23f0 Final 3 Days – Don't Miss Out!",
+            description=(
+                "This is your last opportunity to enjoy these special prices before our 2026 sale comes to a close on **January 1, 2027**.\n"
+                "With limited stock remaining on several models, we strongly recommend placing your order as soon as possible.\n\n"
+                "Thank you for being part of the AYANEO community throughout 2026. Your support means a lot to us, and we're looking forward to bringing you even more exciting gaming devices in 2027!\n\n"
+                "**Wishing everyone a Happy New Year!** \U0001f384\U0001f389\n"
+                "[Explore more on AYANEO official website](https://www.ayaneo.com/)"
+            ),
+            color=color,
+        )
+        embeds.append(footer)
+        return embeds
 
     @commands.command(name="ayasale")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
-    async def ayasale(self, ctx: commands.Context, channel: Optional[Union[discord.TextChannel, int]] = None):
+    async def ayasale(self, ctx: commands.Context, channel: Optional[Union[discord.TextChannel, int]] = None, *, flags: str = ""):
         """
-        Scrape AYANEO store for current sale items and post them.
+        Scrape AYANEO store and post a full featured sale update in the requested channel.
 
         Usage:
-        [p]ayasale                  → post in current channel
-        [p]ayasale #announcements   → post in that channel
-        [p]ayasale 1234567890       → post by channel ID
+        [p]ayasale                     → post in current or default channel
+        [p]ayasale #announcements      → post in that channel
+        [p]ayasale 1234567890          → post by channel ID
+        [p]ayasale #channel ai         → optional AI flag (uses rich scrape formatting)
+
+        Works with or without AI. Pure scraping is the reliable path.
         """
         target = None
         if channel is None:
-            # Use configured channel or current
             ch_id = await self.config.guild(ctx.guild).channel()
             if ch_id:
                 target = ctx.guild.get_channel(ch_id)
@@ -138,53 +230,28 @@ class AyaSale(commands.Cog):
         if not target:
             return await ctx.send("Could not find that channel.")
 
-        if not target.permissions_for(ctx.guild.me).send_messages:
-            return await ctx.send(f"I don't have permission to send messages in {target.mention}.")
+        me = ctx.guild.me
+        perms = target.permissions_for(me)
+        if not perms.send_messages or not perms.embed_links:
+            return await ctx.send(f"I need **Send Messages** and **Embed Links** in {target.mention}.")
 
         async with ctx.typing():
-            sales = await self.scrape_sales()
+            products = await self.scrape_store()
 
-        if not sales:
+        if not products:
             return await ctx.send(
-                "No sale items found (or the store page structure changed). "
-                "You can still manually check https://shop.ayaneo.com/"
+                "No products found (store page structure may have changed or the request was blocked). "
+                "You can still check https://www.ayaneo.com/store manually."
             )
 
-        # Build embed(s)
-        embeds = []
-        current = discord.Embed(
-            title="🔥 AYANEO Current Sale Items",
-            description="Live scrape from the official store • [Visit Store](https://shop.ayaneo.com/)",
-            color=0xE63946,
-            url="https://shop.ayaneo.com/"
-        )
-        current.set_footer(text="Data may change • Prices shown as listed on the store")
+        embeds = await self.format_newsletter_embeds(products)
 
-        for item in sales:
-            value = f"**{item['sale_price']}**"
-            if item.get("original_price"):
-                value += f" ~~{item['original_price']}~~"
-            if item.get("discount"):
-                value += f" (Save {item['discount']})"
-            value += f"\n[View Product]({item['url']})"
-
-            current.add_field(name=item["name"][:256], value=value, inline=False)
-
-            if len(current.fields) >= 20:  # Discord limit
-                embeds.append(current)
-                current = discord.Embed(color=0xE63946)
-
-        if current.fields:
-            embeds.append(current)
-
-        for i, emb in enumerate(embeds):
-            if i == 0:
-                await target.send(embed=emb)
-            else:
-                await target.send(embed=emb)
+        for emb in embeds:
+            await target.send(embed=emb)
+            await asyncio.sleep(0.4)
 
         if target != ctx.channel:
-            await ctx.send(f"Sale list posted to {target.mention} ({len(sales)} items).")
+            await ctx.send(f"Full sale update posted to {target.mention} ({len(products)} products scraped).")
 
     @commands.group(name="ayasaleset", invoke_without_command=True)
     @commands.guild_only()
