@@ -22,7 +22,7 @@ The cog needs **Red 3.5.0+**. It does not need a privileged intent. It does need
 Day-to-day commands (`add`, channels, delivery, `post`, `test`) allow:
 
 - Red's mod role, or anyone with **Manage Guild**
-- The extra staff role from `[p]ghmon staffrole`
+- The extra staff role from `[p]ghmon set staffrole`
 - Anyone an admin allows with the **Permissions** cog
 
 Those commands are not owner-only, so Permissions rules work:
@@ -38,27 +38,47 @@ Admin commands (server token, template, filters, choosing the staff role) need t
 
 Bot-owner commands under `[p]ghmon owner` cannot be opened up by the Permissions cog.
 
-## GitHub access
+## GitHub token
 
-Public repositories work with no token. GitHub's anonymous limit is low, so a token is worth setting if you watch more than a couple of projects.
+A token is optional. Public repositories work without one. You need one only when a repository is private, or when you watch enough projects to pass GitHub's anonymous limit (about 60 requests an hour from the bot's address). A read token raises that to 5,000 an hour.
 
-There is no OAuth popup. Linking is a username plus an optional personal access token, which is the approach that works inside Red without a website.
+`[p]ghmon token` posts this same guide with Red's help, in the channel.
+
+### What to create
+
+Use a **fine-grained personal access token**. Do not use a classic token.
+
+1. Open <https://github.com/settings/personal-access-tokens/new>
+2. Resource owner: your user, or the organization that owns the repositories.
+3. Repository access: **Only select repositories**. Pick only the ones this bot should read.
+4. Permissions: **Contents = Read-only**. Leave every other permission on **No access**. Contents read is what lets the bot fetch releases.
+5. Set an expiration.
+
+### What the bot can do with it
+
+This cog sends the token only to `api.github.com`, and only to read the repository and its release list. It does not push code, open issues, edit files, or delete anything.
+
+### Risk
+
+The token is still a credential. It is stored in Red's config on the machine running the bot. Anyone who can read those files can use the token for **whatever you granted**, not only for what this cog calls. That is why write access stays off. If the bot host is shared or you stop using the cog, revoke the token on GitHub.
+
+A classic token with the `repo` scope is the wrong kind. That scope can edit private repositories, not just read releases. `public_repo` can also change public repositories. Neither is read-only.
+
+The bot asks for the token in a DM and then deletes your reply, so it is not posted in the server. Do not paste it into a channel anyway.
 
 | Command | Who | What |
 | --- | --- | --- |
-| `[p]ghmon owner settings` | Bot owner | Shared token (masked) and poll interval |
+| `[p]ghmon token` | Mod | Show this guide in the channel |
+| `[p]ghmon token set` | Admin | DM prompt for this server's token |
+| `[p]ghmon token clear` | Admin | Remove this server's token |
 | `[p]ghmon owner token` | Bot owner | DM prompt for the token every server falls back to |
-| `[p]ghmon owner tokenclear` | Bot owner | Remove that token |
-| `[p]ghmon guildtoken` | Admin | DM prompt for this server's token |
-| `[p]ghmon guildtoken clear` | Admin | Remove it |
-| `[p]ghaccount settings` | Anyone | Show your linked login and whether a personal token is saved |
+| `[p]ghmon owner tokenclear` | Bot owner | Remove that shared token |
+| `[p]ghmon owner settings` | Bot owner | Shared token (masked) and poll interval |
 | `[p]ghaccount link <username>` | Anyone | So you can add `@me/repo` |
-| `[p]ghaccount token` | Anyone | DM prompt for a personal token, used when a private repo is invisible to the server token |
+| `[p]ghaccount token` | Anyone | Your own read token, used only for repositories you add |
 | `[p]ghaccount forget` | Anyone | Delete your login and token |
 
-Tokens are never typed into the command itself. Paste one only in the DM the bot opens, which it then deletes. They are stored in Red's config. `[p]mydata forgetme` deletes the calling user's link, token, and the "added by" mark on projects.
-
-A fine-grained token needs read access to the repositories you watch. Classic `public_repo` is enough for public projects.
+`[p]mydata forgetme` deletes the calling user's login, personal token, and the "added by" mark on projects. It does not delete the server token or the shared token.
 
 ## Setup
 
@@ -67,17 +87,17 @@ A fine-grained token needs read access to the repositories you watch. Classic `p
 [p]ghmon forum tag Announcements
 [p]ghmon channel set #changelog
 [p]ghmon channel toggle on
-[p]ghmon delivery both
+[p]ghmon set delivery both
 [p]ghmon add Cog-Creators/Red-DiscordBot announce: yes
 ```
 
 `announce: yes` posts the release that already exists. Without it, old releases are marked seen and only future ones are posted.
 
-`[p]ghmon` with no subcommand opens Red's help menu for this cog, including every subcommand. `[p]ghmon settings` shows the current setup. The same rule is used for the other groups: `[p]ghmon forum`, `[p]ghmon channel`, `[p]ghmon filter`, `[p]ghmon owner`, and `[p]ghaccount` open help. Their actions are subcommands (`set`, `show`, `settings`, and the rest).
+`[p]ghmon` opens Red's help menu in the channel. `[p]ghmon settings` shows the current setup. Groups such as `forum`, `channel`, `set`, `token`, `filter`, `project`, and `owner` open their own help in the channel too.
 
 ## Where posts go
 
-`[p]ghmon delivery` is `forum`, `channel`, or `both`.
+`[p]ghmon set delivery` is `forum`, `channel`, or `both`.
 
 Choosing `channel` or `both` turns the regular channel on. `[p]ghmon channel toggle` is the switch if you want the channel quiet without forgetting which channel it is.
 
@@ -87,15 +107,15 @@ Adding a project creates one forum post for that project.
 
 | Mode | Command | What a new release does |
 | --- | --- | --- |
-| `thread` (default) | `[p]ghmon forummode thread` | A new message in that same thread |
-| `edit` | `[p]ghmon forummode edit` | Updates the original post, and still sends a message so people are notified |
-| `newpost` | `[p]ghmon forummode newpost` | Opens a new forum post per release and links it from the project thread |
+| `thread` (default) | `[p]ghmon forum mode thread` | A new message in that same thread |
+| `edit` | `[p]ghmon forum mode edit` | Updates the original post, and still sends a message so people are notified |
+| `newpost` | `[p]ghmon forum mode newpost` | Opens a new forum post per release and links it from the project thread |
 
 Forum posts are always embeds. If the forum requires a tag, set one with `[p]ghmon forum tag` before adding projects.
 
 ### Regular channel
 
-`[p]ghmon embeds` toggles embeds for that channel only.
+`[p]ghmon channel embeds` toggles embeds for that channel only.
 
 Embeds on:
 
@@ -114,9 +134,9 @@ Changelog:
 ...
 ```
 
-Change that text with `[p]ghmon template`. Placeholders: `{name}` `{owner}` `{repo}` `{url}` `{project_url}` `{tag}` `{title}` `{changelog}` `{author}`. `[p]ghmon template reset` restores the default.
+Change that text with `[p]ghmon set template`. Placeholders: `{name}` `{owner}` `{repo}` `{url}` `{project_url}` `{tag}` `{title}` `{changelog}` `{author}`. `[p]ghmon set template reset` restores the default.
 
-Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]ghmon pingrole` is mentioned, and only on one destination so `both` does not double-ping.
+Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]ghmon set pingrole` is mentioned, and only on one destination so `both` does not double-ping.
 
 ## Per project
 
@@ -130,10 +150,10 @@ Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]gh
 | `[p]ghmon post <repo>` | Post the latest release again |
 | `[p]ghmon test <repo>` | Delivery test. Does not change "already seen" |
 | `[p]ghmon repair <repo>` | Recreate a missing forum post |
-| `[p]ghmon projectdelivery <repo> <forum\|channel\|both\|inherit>` | Override the destination |
-| `[p]ghmon projectmode <repo> <thread\|edit\|newpost\|inherit>` | Override the forum mode |
-| `[p]ghmon projectembeds <repo> <on\|off\|inherit>` | Override channel embeds |
-| `[p]ghmon projectforum` / `projectchannel` | Send one project somewhere else |
+| `[p]ghmon project delivery <repo> <forum\|channel\|both\|inherit>` | Override the destination |
+| `[p]ghmon project mode <repo> <thread\|edit\|newpost\|inherit>` | Override the forum mode |
+| `[p]ghmon project embeds <repo> <on\|off\|inherit>` | Override channel embeds |
+| `[p]ghmon project forum` / `project channel` | Send one project somewhere else |
 
 `@me/repo` uses the login from `[p]ghaccount link`.
 
@@ -141,11 +161,11 @@ Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]gh
 
 | Command | What |
 | --- | --- |
-| `[p]ghmon prerelease` | Also post GitHub pre-releases. Drafts are never posted |
-| `[p]ghmon pingrole [role]` | Mention a role. Omit to clear. Cannot be @everyone |
-| `[p]ghmon staffrole [role]` | Extra role for mod-level commands |
-| `[p]ghmon color [colour]` | Embed colour. Omit to use the bot default |
-| `[p]ghmon limit <100-3500>` | How much changelog to include |
+| `[p]ghmon set prerelease` | Also post GitHub pre-releases. Drafts are never posted |
+| `[p]ghmon set pingrole [role]` | Mention a role. Omit to clear. Cannot be @everyone |
+| `[p]ghmon set staffrole [role]` | Extra role for mod-level commands |
+| `[p]ghmon set color [colour]` | Embed colour. Omit to use the bot default |
+| `[p]ghmon set limit <100-3500>` | How much changelog to include |
 | `[p]ghmon settings` | Current delivery, channels, roles, and token state |
 | `[p]ghmon filter show` | List ignore or require words. `add`, `remove`, and `clear` change them |
 | `[p]ghmon owner interval <seconds>` | Poll speed. Default 180. Minimum 60 |

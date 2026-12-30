@@ -87,7 +87,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.2.0"
+    __version__ = "1.3.0"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -930,8 +930,15 @@ class GitHubMonitor(commands.Cog):
         try:
             await ctx.author.send(
                 _(
-                    "{purpose}\n\nReply with the token, or `cancel`. I will delete your reply. "
-                    "The token is stored in Red's config on the bot host."
+                    "{purpose}\n\n"
+                    "Create a fine-grained token at <https://github.com/settings/personal-access-tokens/new>. "
+                    "Repository access: only the repositories this bot should read. "
+                    "Permission: Contents = Read-only. Leave every other permission on No access.\n"
+                    "This cog only uses the token to read the repository and its releases from api.github.com. "
+                    "It is stored in Red's config on the bot host. Anyone who can read those files can use the token "
+                    "for whatever you granted, so do not grant write. A classic token with the `repo` scope can edit "
+                    "private repositories. Do not send one of those.\n\n"
+                    "Reply with the token, or `cancel`. I will delete your reply."
                 ).format(purpose=purpose)
             )
         except discord.HTTPException:
@@ -1032,26 +1039,21 @@ class GitHubMonitor(commands.Cog):
     async def githubmonitor(self, ctx: commands.Context) -> None:
         """Watch GitHub releases and post them to a forum, a channel, or both.
 
-        Mod, Manage Guild, the configured staff role, or a Permissions cog
-        allow rule can use the day-to-day commands. Admin commands stay admin.
-        Bot-owner tools are under ``[p]ghmon owner`` and cannot be overridden.
-
-        With no subcommand this opens Red's help menu.
         ``[p]ghmon settings`` shows the current setup.
-        Account linking (any user) is ``[p]ghaccount``.
+        ``[p]ghmon token`` explains the optional GitHub token.
         """
 
     @githubmonitor.command(name="settings")
     @commands.guild_only()
     async def gh_settings(self, ctx: commands.Context) -> None:
-        """Show this server's delivery, channels, roles, and token state."""
+        """Show the current setup."""
         await self._send_settings(ctx)
 
     @githubmonitor.command(name="add")
     @commands.guild_only()
     @commands.cooldown(2, 20, commands.BucketType.guild)
     async def gh_add(self, ctx: commands.Context, repo: str, *, flags: AddFlags) -> None:
-        """Start watching a GitHub project.
+        """Watch a repository.
 
         `repo` is `owner/repo`, `@me/repo`, or a github.com URL.
         Flags: `announce: yes` posts the current release. `prerelease: yes` includes pre-releases.
@@ -1144,7 +1146,10 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="remove")
     @commands.guild_only()
     async def gh_remove(self, ctx: commands.Context, repo: str, *, flags: RemoveFlags) -> None:
-        """Stop watching a project. The forum post is left alone unless `deletepost: yes`."""
+        """Stop watching a project.
+
+        The forum post is left alone unless `deletepost: yes`.
+        """
         assert ctx.guild is not None
         async with self._lock(ctx.guild.id):
             projects = await self._projects(ctx.guild)
@@ -1165,7 +1170,7 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="list")
     @commands.guild_only()
     async def gh_list(self, ctx: commands.Context) -> None:
-        """List watched projects in this server."""
+        """List watched repositories."""
         assert ctx.guild is not None
         projects = await self._projects(ctx.guild)
         if not projects:
@@ -1182,7 +1187,7 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="show")
     @commands.guild_only()
     async def gh_show(self, ctx: commands.Context, repo: str) -> None:
-        """Show one project's feed, last release, and last error."""
+        """Show one repository."""
         assert ctx.guild is not None
         projects = await self._projects(ctx.guild)
         login = await self.config.user(ctx.author).github_login()
@@ -1211,7 +1216,7 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="pause")
     @commands.guild_only()
     async def gh_pause(self, ctx: commands.Context, repo: str) -> None:
-        """Pause release posts for one project without deleting it."""
+        """Pause one repository."""
         await self._set_enabled(ctx, repo, False)
 
     @githubmonitor.command(name="resume")
@@ -1238,7 +1243,7 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="check")
     @commands.guild_only()
     async def gh_check(self, ctx: commands.Context, repo: Optional[str] = None) -> None:
-        """Check GitHub now instead of waiting for the next poll."""
+        """Poll GitHub now."""
         assert ctx.guild is not None
         only = None
         if repo is not None:
@@ -1259,13 +1264,13 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="post")
     @commands.guild_only()
     async def gh_post(self, ctx: commands.Context, repo: str) -> None:
-        """Post the latest release again without waiting for a new one."""
+        """Post the latest release."""
         await self._manual_post(ctx, repo, test=False)
 
     @githubmonitor.command(name="test")
     @commands.guild_only()
     async def gh_test(self, ctx: commands.Context, repo: str) -> None:
-        """Send a test release message. Does not change what is marked as seen."""
+        """Send a test post."""
         await self._manual_post(ctx, repo, test=True)
 
     async def _manual_post(self, ctx: commands.Context, repo: str, *, test: bool) -> None:
@@ -1332,7 +1337,7 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.command(name="repair")
     @commands.guild_only()
     async def gh_repair(self, ctx: commands.Context, repo: str) -> None:
-        """Recreate a missing project forum post."""
+        """Recreate the forum post."""
         assert ctx.guild is not None
         async with self._lock(ctx.guild.id):
             projects = await self._projects(ctx.guild)
@@ -1360,10 +1365,10 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.group(name="forum")
     @commands.guild_only()
     async def gh_forum(self, ctx: commands.Context) -> None:
-        """Forum posts for watched projects.
+        """Forum channel and mode.
 
-        ``[p]ghmon forum set`` chooses the forum. ``tag`` and ``cleartag``
-        control the tag applied to new posts.
+        ``[p]ghmon forum set`` chooses the forum. ``mode`` is `thread`, `edit`, or `newpost`.
+        ``tag`` and ``cleartag`` control the tag on new posts.
         """
 
     @gh_forum.command(name="set")
@@ -1408,10 +1413,10 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).forum_tag.set(None)
         await ctx.send(_("Forum tag cleared."))
 
-    @githubmonitor.command(name="forummode")
+    @gh_forum.command(name="mode")
     @commands.guild_only()
     async def gh_forummode(self, ctx: commands.Context, mode: str) -> None:
-        """Choose `thread`, `edit`, or `newpost`.
+        """Choose thread, edit, or newpost.
 
         `thread` adds a message in the project thread.
         `edit` updates the original post and still sends an activity message.
@@ -1428,10 +1433,10 @@ class GitHubMonitor(commands.Cog):
     @githubmonitor.group(name="channel")
     @commands.guild_only()
     async def gh_channel(self, ctx: commands.Context) -> None:
-        """Regular channel used when channel delivery is on.
+        """Channel posts and embeds.
 
         ``[p]ghmon channel set`` chooses the channel. ``toggle`` turns posts
-        on or off. ``clear`` forgets the channel.
+        on or off. ``embeds`` is for this channel only. ``clear`` forgets it.
         """
 
     @gh_channel.command(name="set")
@@ -1479,7 +1484,15 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).text_enabled.set(False)
         await ctx.send(_("Release channel cleared."))
 
-    @githubmonitor.command(name="delivery")
+    @githubmonitor.group(name="set")
+    @commands.guild_only()
+    async def gh_set(self, ctx: commands.Context) -> None:
+        """Server defaults.
+
+        Delivery, pre-releases, mention role, staff role, colour, changelog limit, and the text template.
+        """
+
+    @gh_set.command(name="delivery")
     @commands.guild_only()
     async def gh_delivery(self, ctx: commands.Context, mode: str) -> None:
         """Send updates to `forum`, `channel`, or `both`.
@@ -1497,7 +1510,7 @@ class GitHubMonitor(commands.Cog):
             await self.config.guild(ctx.guild).text_enabled.set(True)
         await ctx.send(_("Delivery set to `{mode}`.").format(mode=cleaned))
 
-    @githubmonitor.command(name="embeds")
+    @gh_channel.command(name="embeds")
     @commands.guild_only()
     async def gh_embeds(self, ctx: commands.Context, enabled: Optional[bool] = None) -> None:
         """Toggle embeds for the regular channel. Omit to switch.
@@ -1513,7 +1526,7 @@ class GitHubMonitor(commands.Cog):
             _("Regular-channel embeds are now {state}.").format(state=_("on") if new_value else _("off"))
         )
 
-    @githubmonitor.command(name="prerelease")
+    @gh_set.command(name="prerelease")
     @commands.guild_only()
     async def gh_prerelease(self, ctx: commands.Context, enabled: Optional[bool] = None) -> None:
         """Include GitHub pre-releases. Omit to switch. Drafts are always ignored."""
@@ -1523,7 +1536,7 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).include_prerelease.set(new_value)
         await ctx.send(_("Pre-releases are now {state}.").format(state=_("on") if new_value else _("off")))
 
-    @githubmonitor.command(name="pingrole")
+    @gh_set.command(name="pingrole")
     @commands.guild_only()
     async def gh_pingrole(self, ctx: commands.Context, role: Optional[discord.Role] = None) -> None:
         """Role mentioned on new releases. Omit to clear. Never mentions everyone."""
@@ -1535,7 +1548,7 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).mention_role.set(role.id)
         await ctx.send(_("I will mention {role} on new releases.").format(role=role.mention))
 
-    @githubmonitor.command(name="staffrole")
+    @gh_set.command(name="staffrole")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def gh_staffrole(self, ctx: commands.Context, role: Optional[discord.Role] = None) -> None:
@@ -1553,7 +1566,7 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).staff_role.set(role.id)
         await ctx.send(_("Staff role set to {role}.").format(role=role.mention))
 
-    @githubmonitor.command(name="color", aliases=["colour"])
+    @gh_set.command(name="color", aliases=["colour"])
     @commands.guild_only()
     async def gh_color(self, ctx: commands.Context, color: Optional[discord.Colour] = None) -> None:
         """Set the release embed colour. Omit to use the bot's embed colour."""
@@ -1561,7 +1574,7 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).color.set(color.value if color else None)
         await ctx.send(_("Embed colour updated."))
 
-    @githubmonitor.command(name="limit")
+    @gh_set.command(name="limit")
     @commands.guild_only()
     async def gh_limit(self, ctx: commands.Context, length: commands.Range[int, MIN_CHANGELOG, MAX_CHANGELOG]) -> None:
         """How much of the changelog to include (100-3500 characters)."""
@@ -1569,7 +1582,7 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).changelog_limit.set(int(length))
         await ctx.send(_("Changelog limit set to {length}.").format(length=int(length)))
 
-    @githubmonitor.command(name="template")
+    @gh_set.command(name="template")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def gh_template(self, ctx: commands.Context, *, template: Optional[str] = None) -> None:
@@ -1598,7 +1611,7 @@ class GitHubMonitor(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def gh_filter(self, ctx: commands.Context) -> None:
-        """Skip or require releases by words in the tag and title.
+        """Ignore or require words.
 
         ``[p]ghmon filter show`` lists the words. ``add``, ``remove``, and
         ``clear`` change them.
@@ -1671,19 +1684,27 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).require_words.set([])
         await ctx.send(_("Filters cleared."))
 
-    @githubmonitor.command(name="projectdelivery")
+    @githubmonitor.group(name="project")
+    @commands.guild_only()
+    async def gh_project(self, ctx: commands.Context) -> None:
+        """Per-repository overrides.
+
+        `inherit` uses the server default again.
+        """
+
+    @gh_project.command(name="delivery")
     @commands.guild_only()
     async def gh_project_delivery(self, ctx: commands.Context, repo: str, mode: str) -> None:
         """Override one project: `forum`, `channel`, `both`, or `inherit`."""
         await self._project_option(ctx, repo, "delivery", mode, set(DELIVERIES))
 
-    @githubmonitor.command(name="projectmode")
+    @gh_project.command(name="mode")
     @commands.guild_only()
     async def gh_project_mode(self, ctx: commands.Context, repo: str, mode: str) -> None:
         """Override one project's forum mode: `thread`, `edit`, `newpost`, or `inherit`."""
         await self._project_option(ctx, repo, "forum_mode", mode, set(FORUM_MODES))
 
-    @githubmonitor.command(name="projectembeds")
+    @gh_project.command(name="embeds")
     @commands.guild_only()
     async def gh_project_embeds(self, ctx: commands.Context, repo: str, setting: str) -> None:
         """Per-project regular-channel embeds: `on`, `off`, or `inherit`."""
@@ -1722,7 +1743,7 @@ class GitHubMonitor(commands.Cog):
             await self._save_projects(ctx.guild, projects)
         await ctx.send(_("Updated `{key}`.").format(key=key))
 
-    @githubmonitor.command(name="projectchannel")
+    @gh_project.command(name="channel")
     @commands.guild_only()
     async def gh_project_channel(
         self, ctx: commands.Context, repo: str, channel: Optional[discord.TextChannel] = None
@@ -1730,7 +1751,7 @@ class GitHubMonitor(commands.Cog):
         """Send one project to a different channel. Omit the channel to inherit."""
         await self._write_project_option(ctx, repo, "text_channel", channel.id if channel else None)
 
-    @githubmonitor.command(name="projectforum")
+    @gh_project.command(name="forum")
     @commands.guild_only()
     async def gh_project_forum(
         self, ctx: commands.Context, repo: str, channel: Optional[discord.ForumChannel] = None
@@ -1738,26 +1759,49 @@ class GitHubMonitor(commands.Cog):
         """Send one project to a different forum. Omit the forum to inherit."""
         await self._write_project_option(ctx, repo, "forum_channel", channel.id if channel else None)
 
-    @githubmonitor.command(name="guildtoken")
+    @githubmonitor.group(name="token")
+    @commands.guild_only()
+    async def gh_token(self, ctx: commands.Context) -> None:
+        """Optional GitHub token.
+
+        Create a fine-grained token, not a classic token:
+        https://github.com/settings/personal-access-tokens/new
+
+        Resource owner: you, or the organization that owns the repositories.
+        Repository access: Only select repositories. Pick only the ones this
+        server should read.
+        Permissions: Contents = Read-only. Leave every other permission on
+        No access. Contents read is what allows release notes to be fetched.
+
+        A token is not required for a few public repositories. GitHub allows
+        about 60 anonymous requests an hour from the bot's address. A read
+        token raises that to 5,000. A private repository always needs a token
+        that can see that repository.
+
+        Risk: this cog sends the token only to api.github.com, and only to
+        read the repository and its releases. It does not push code, open
+        issues, or delete anything. The token is stored in Red's config on
+        the bot host. Anyone who can read those files can use the token for
+        whatever you granted, so write access must stay off. Set an expiration
+        and revoke the token on GitHub if you stop using it or you do not
+        trust the host. A classic token with the ``repo`` scope is the wrong
+        kind: that scope can edit private repositories, not just read releases.
+
+        ``[p]ghmon token set`` asks for the token in a DM so it is not posted
+        in this channel. ``[p]ghmon owner token`` is the token every server
+        falls back to. ``[p]ghaccount token`` is your own token, used only for
+        repositories you add.
+        """
+
+    @gh_token.command(name="set")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
-    async def gh_guildtoken(self, ctx: commands.Context, action: Optional[str] = None) -> None:
-        """Set this server's GitHub token via DM, or `clear` it.
-
-        A fine-grained token needs read access to the repositories you watch.
-        Public repositories work without a token, at a much lower rate limit.
-        """
+    async def gh_guildtoken(self, ctx: commands.Context) -> None:
+        """Save this server's GitHub token. The bot DMs you so it is not posted here."""
         assert ctx.guild is not None
-        if action and action.lower() == "clear":
-            await self.config.guild(ctx.guild).token.set(None)
-            await ctx.send(_("Server GitHub token removed."))
-            return
-        if action:
-            await ctx.send(_("Use the command alone to set a token, or `clear` to remove it. Do not paste a token here."))
-            return
         token = await self._prompt_secret(
             ctx,
-            _("Send the GitHub personal access token this server should use for GitHubMonitor."),
+            _("Send the GitHub token this server should use for GitHubMonitor."),
         )
         if token is None:
             return
@@ -1765,10 +1809,19 @@ class GitHubMonitor(commands.Cog):
         with contextlib.suppress(discord.HTTPException):
             await ctx.author.send(_("Server token saved ({masked}).").format(masked=mask_secret(token)))
 
+    @gh_token.command(name="clear")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def gh_guildtoken_clear(self, ctx: commands.Context) -> None:
+        """Remove this server's GitHub token."""
+        assert ctx.guild is not None
+        await self.config.guild(ctx.guild).token.set(None)
+        await ctx.send(_("Server GitHub token removed."))
+
     @githubmonitor.group(name="owner")
     @commands.is_owner()
     async def gh_owner(self, ctx: commands.Context) -> None:
-        """Bot-owner controls for the shared token and poll speed.
+        """Shared token and poll speed.
 
         With no subcommand this opens Red's help menu.
         ``[p]ghmon owner settings`` shows the current owner config.
@@ -1788,7 +1841,13 @@ class GitHubMonitor(commands.Cog):
 
     @gh_owner.command(name="token")
     async def gh_owner_token(self, ctx: commands.Context) -> None:
-        """Set the shared GitHub token via DM. Do not paste it in the command."""
+        """Set the shared GitHub token via DM. Do not paste it in the command.
+
+        Same kind of token as ``[p]ghmon token``: fine-grained, Contents
+        read-only, only the repositories the bot should see. This copy is
+        used by every server that does not have its own token. It is stored
+        in Red's config. Do not use a classic token with the ``repo`` scope.
+        """
         token = await self._prompt_secret(
             ctx, _("Send the GitHub token every server should fall back to when it has no server token.")
         )
@@ -1848,7 +1907,13 @@ class GitHubMonitor(commands.Cog):
 
     @ghaccount.command(name="token")
     async def gh_user_token(self, ctx: commands.Context, action: Optional[str] = None) -> None:
-        """Set your GitHub token via DM, or `clear` it. Used for private repositories you add."""
+        """Set your GitHub token via DM, or `clear` it.
+
+        Used only for private repositories you add. Same rules as
+        ``[p]ghmon token``: fine-grained, Contents read-only, only those
+        repositories. ``[p]mydata forgetme`` deletes this token.
+        A classic ``repo`` token can edit your private repositories. Do not send one.
+        """
         if action and action.lower() == "clear":
             await self.config.user(ctx.author).token.set(None)
             await ctx.send(_("Personal GitHub token removed."))
