@@ -1,6 +1,6 @@
 # GitHubMonitor
 
-Premium Red-DiscordBot cog. Point it at a GitHub project and it keeps a Discord forum post (and, if you want, a normal channel) in step with new releases.
+Red-DiscordBot cog. Point it at a GitHub project and it keeps a Discord forum post (and, if you want, a normal channel) in step with new releases.
 
 Early testing build. Expect rough edges.
 
@@ -16,23 +16,6 @@ Early testing build. Expect rough edges.
 `[p]` is your prefix.
 
 The cog needs **Red 3.5.0+**. It does not need a privileged intent. It does need **Send Messages**, **Embed Links**, and permission to create posts in the forum you pick.
-
-## Premium
-
-Posting is locked until the server has premium. Watching settings can still be prepared before that.
-
-| Command | Who | What |
-| --- | --- | --- |
-| `[p]ghmon premium` | Mod | Show this server's premium state |
-| `[p]ghmon activate <key>` | Admin | Redeem a key |
-| `[p]ghmon owner grant [server id] [days]` | Bot owner | Grant premium. No days means it does not expire |
-| `[p]ghmon owner revoke [server id]` | Bot owner | Remove premium. Projects stay saved |
-| `[p]ghmon owner key [days] [note]` | Bot owner | Create a one-server key and DM it |
-| `[p]ghmon owner revokekey <key>` | Bot owner | Delete a key |
-| `[p]ghmon owner keys` | Bot owner | List keys |
-| `[p]ghmon owner premiumrequired <yes/no>` | Bot owner | Turn the gate off for your own testing |
-
-Bot owners bypass the premium check when they run commands. The background poll does not, unless the gate is off.
 
 ## Who can use it
 
@@ -51,7 +34,7 @@ Those commands are not owner-only, so Permissions rules work:
 
 An explicit deny still wins over the staff role. The staff role does **not** unlock admin commands.
 
-Admin commands (server token, template, filters, redeeming a key, choosing the staff role) need the admin role or **Manage Guild**, unless a Permissions allow rule says otherwise.
+Admin commands (server token, template, filters, choosing the staff role) need the admin role or **Manage Guild**, unless a Permissions allow rule says otherwise.
 
 Bot-owner commands under `[p]ghmon owner` cannot be opened up by the Permissions cog.
 
@@ -63,10 +46,12 @@ There is no OAuth popup. Linking is a username plus an optional personal access 
 
 | Command | Who | What |
 | --- | --- | --- |
+| `[p]ghmon owner settings` | Bot owner | Shared token (masked) and poll interval |
 | `[p]ghmon owner token` | Bot owner | DM prompt for the token every server falls back to |
 | `[p]ghmon owner tokenclear` | Bot owner | Remove that token |
 | `[p]ghmon guildtoken` | Admin | DM prompt for this server's token |
 | `[p]ghmon guildtoken clear` | Admin | Remove it |
+| `[p]ghaccount settings` | Anyone | Show your linked login and whether a personal token is saved |
 | `[p]ghaccount link <username>` | Anyone | So you can add `@me/repo` |
 | `[p]ghaccount token` | Anyone | DM prompt for a personal token, used when a private repo is invisible to the server token |
 | `[p]ghaccount forget` | Anyone | Delete your login and token |
@@ -78,9 +63,9 @@ A fine-grained token needs read access to the repositories you watch. Classic `p
 ## Setup
 
 ```
-[p]ghmon forum #releases
+[p]ghmon forum set #releases
 [p]ghmon forum tag Announcements
-[p]ghmon channel #changelog
+[p]ghmon channel set #changelog
 [p]ghmon channel toggle on
 [p]ghmon delivery both
 [p]ghmon add Cog-Creators/Red-DiscordBot announce: yes
@@ -88,7 +73,7 @@ A fine-grained token needs read access to the repositories you watch. Classic `p
 
 `announce: yes` posts the release that already exists. Without it, old releases are marked seen and only future ones are posted.
 
-`[p]ghmon` shows the current setup.
+`[p]ghmon` with no subcommand opens Red's help menu for this cog, including every subcommand. `[p]ghmon settings` shows the current setup. The same rule is used for the other groups: `[p]ghmon forum`, `[p]ghmon channel`, `[p]ghmon filter`, `[p]ghmon owner`, and `[p]ghaccount` open help. Their actions are subcommands (`set`, `show`, `settings`, and the rest).
 
 ## Where posts go
 
@@ -161,7 +146,8 @@ Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]gh
 | `[p]ghmon staffrole [role]` | Extra role for mod-level commands |
 | `[p]ghmon color [colour]` | Embed colour. Omit to use the bot default |
 | `[p]ghmon limit <100-3500>` | How much changelog to include |
-| `[p]ghmon filter` | Ignore or require words in the tag and title |
+| `[p]ghmon settings` | Current delivery, channels, roles, and token state |
+| `[p]ghmon filter show` | List ignore or require words. `add`, `remove`, and `clear` change them |
 | `[p]ghmon owner interval <seconds>` | Poll speed. Default 180. Minimum 60 |
 
 The first time a project is added, releases already on GitHub are marked seen. If the bot was offline and several releases piled up, it posts the newest three and skips the older ones so a channel is not flooded. Turning pre-releases or a filter on later does not replay old tags.
@@ -170,4 +156,4 @@ Conditional requests (`ETag`) are stored per project so an unchanged repo does n
 
 ## Data
 
-Server settings, projects, license keys, and optional tokens live in Red's config. There is no extra database. `[p]mydata forgetme` removes the calling user's GitHub login, personal token, and attribution on projects they added. If a private repo depended on their token, later checks fall back to the server or shared token.
+Server settings, projects, and optional tokens live in Red's config. There is no extra database. `[p]mydata forgetme` removes the calling user's GitHub login, personal token, and attribution on projects they added. If a private repo depended on their token, later checks fall back to the server or shared token.

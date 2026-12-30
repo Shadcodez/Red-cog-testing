@@ -1,8 +1,8 @@
 """Watch GitHub releases and post them to a forum, a channel, or both.
 
-Premium is on by default. Staff access uses Red's mod / Manage Guild checks,
-an optional staff role, and the Permissions cog (allow rules still work because
-this cog does not add a hard ``commands.check`` that would run first).
+Staff access uses Red's mod / Manage Guild checks, an optional staff role,
+and the Permissions cog (allow rules still work because this cog does not add
+a hard ``commands.check`` that would run first).
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,15 +65,6 @@ def _now() -> float:
     return time.time()
 
 
-def _make_key() -> str:
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-    def block(size: int) -> str:
-        return "".join(secrets.choice(alphabet) for _ in range(size))
-
-    return "GHM-{}-{}-{}".format(block(4), block(4), block(4))
-
-
 def _release_sort_key(release: Dict[str, Any]) -> float:
     raw = release.get("published_at") or ""
     try:
@@ -97,7 +87,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.0.0"
+    __version__ = "1.2.0"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -106,14 +96,9 @@ class GitHubMonitor(commands.Cog):
         self.config.register_global(
             schema=SCHEMA,
             token=None,
-            premium_required=True,
             poll_seconds=DEFAULT_POLL,
-            licenses={},
         )
         self.config.register_guild(
-            premium=False,
-            premium_expires=0,
-            license_key=None,
             staff_role=None,
             mention_role=None,
             token=None,
@@ -140,8 +125,32 @@ class GitHubMonitor(commands.Cog):
 
     async def cog_load(self) -> None:
         self._session = aiohttp.ClientSession()
+        await self._drop_stored_licenses()
         self.bot.add_permissions_hook(self._permissions_hook)
         self._task = asyncio.create_task(self._poll_loop(), name="githubmonitor.poll")
+
+    async def _drop_stored_licenses(self) -> None:
+        """Delete license values left in config from before that gate was removed."""
+        raw = await self.config.all()
+        guilds = await self.config.all_guilds()
+        names = ("premium", "premium_expires", "license_key")
+        dirty = "licenses" in raw or "premium_required" in raw
+        if not dirty:
+            dirty = any(any(name in data for name in names) for data in guilds.values())
+        if not dirty:
+            if int(raw.get("schema") or 0) < SCHEMA:
+                await self.config.schema.set(SCHEMA)
+            return
+        await self.config.licenses.clear()
+        await self.config.premium_required.clear()
+        for guild_id, data in guilds.items():
+            if not any(name in data for name in names):
+                continue
+            group = self.config.guild_from_id(int(guild_id))
+            await group.premium.clear()
+            await group.premium_expires.clear()
+            await group.license_key.clear()
+        await self.config.schema.set(SCHEMA)
 
     def cog_unload(self) -> None:
         with contextlib.suppress(Exception):
@@ -241,34 +250,6 @@ class GitHubMonitor(commands.Cog):
             with contextlib.suppress(Exception):
                 if requires.get_rule(model, guild_id) is PermState.ACTIVE_DENY:
                     return True
-        return False
-
-    async def _premium_active(self, guild: discord.Guild) -> bool:
-        if not await self.config.premium_required():
-            return True
-        group = self.config.guild(guild)
-        if not await group.premium():
-            return False
-        expires = await group.premium_expires()
-        try:
-            expires_at = float(expires or 0)
-        except (TypeError, ValueError):
-            expires_at = 0
-        if expires_at and expires_at < _now():
-            return False
-        return True
-
-    async def _ensure_premium(self, ctx: commands.Context) -> bool:
-        if await self.bot.is_owner(ctx.author):
-            return True
-        if ctx.guild is not None and await self._premium_active(ctx.guild):
-            return True
-        await ctx.send(
-            _(
-                "This server does not have GitHubMonitor premium. A bot owner can grant it with "
-                "`{prefix}ghmon owner grant`, or an admin can redeem a key with `{prefix}ghmon activate`."
-            ).format(prefix=ctx.clean_prefix)
-        )
         return False
 
     def _session_or_raise(self) -> aiohttp.ClientSession:
@@ -643,7 +624,7 @@ class GitHubMonitor(commands.Cog):
                 mode = str(settings["forum_mode"])
                 hub = await self._ensure_hub(guild, project, settings, release if mode == "edit" else None)
                 if hub is None:
-                    raise RuntimeError("The forum channel is missing. Set it again with [p]ghmon forum.")
+                    raise RuntimeError("The forum channel is missing. Set it again with [p]ghmon forum set.")
                 colour = await self._colour(hub, settings)
                 embed = release_embed(
                     owner=owner,
@@ -711,7 +692,7 @@ class GitHubMonitor(commands.Cog):
             try:
                 target = self._text(guild, settings.get("text_channel"))
                 if target is None:
-                    raise RuntimeError("The release channel is missing. Set it again with [p]ghmon channel.")
+                    raise RuntimeError("The release channel is missing. Set it again with [p]ghmon channel set.")
                 colour = await self._colour(target, settings)
                 if settings.get("embeds"):
                     content = prefix + embed_content_line(owner, repo, url)
@@ -789,8 +770,6 @@ class GitHubMonitor(commands.Cog):
         ignore_etag: bool = False,
     ) -> int:
         if await self.bot.cog_disabled_in_guild(self, guild):
-            return 0
-        if not await self._premium_active(guild):
             return 0
         with contextlib.suppress(Exception):
             await set_contextual_locales_from_guild(self.bot, guild)
@@ -983,23 +962,11 @@ class GitHubMonitor(commands.Cog):
         assert ctx.guild is not None
         guild = ctx.guild
         data = await self.config.guild(guild).all()
-        premium = await self._premium_active(guild)
-        required = await self.config.premium_required()
-        expires = data.get("premium_expires") or 0
-        if not required:
-            premium_line = _("Premium gate is off globally.")
-        elif premium and expires:
-            premium_line = _("Active until <t:{ts}:f>.").format(ts=int(float(expires)))
-        elif premium:
-            premium_line = _("Active (no expiry).")
-        else:
-            premium_line = _("Not active.")
         embed = discord.Embed(
             title=_("GitHubMonitor"),
             colour=await ctx.embed_colour(),
-            description=_("Premium release feeds for GitHub projects."),
+            description=_("Release feeds for GitHub projects."),
         )
-        embed.add_field(name=_("Premium"), value=premium_line, inline=True)
         embed.add_field(
             name=_("Delivery"),
             value=str(data.get("delivery") or "forum"),
@@ -1060,24 +1027,24 @@ class GitHubMonitor(commands.Cog):
             lines.append("{}: {}".format(field.name, field.value))
         await ctx.send("\n".join(lines)[:2000])
 
-    @commands.group(name="githubmonitor", aliases=["ghmon", "ghm"], invoke_without_command=True)
+    @commands.group(name="githubmonitor", aliases=["ghmon", "ghm"])
     @commands.mod_or_permissions(manage_guild=True)
     async def githubmonitor(self, ctx: commands.Context) -> None:
-        """Watch GitHub releases and post them to a forum and or a channel.
+        """Watch GitHub releases and post them to a forum, a channel, or both.
 
         Mod, Manage Guild, the configured staff role, or a Permissions cog
         allow rule can use the day-to-day commands. Admin commands stay admin.
-        Bot-owner premium tools are under ``owner`` and cannot be overridden.
+        Bot-owner tools are under ``[p]ghmon owner`` and cannot be overridden.
 
+        With no subcommand this opens Red's help menu.
+        ``[p]ghmon settings`` shows the current setup.
         Account linking (any user) is ``[p]ghaccount``.
         """
-        if ctx.guild is None:
-            await ctx.send(
-                _(
-                    "Run this in a server. Bot owners can manage premium from here with `{prefix}ghmon owner`."
-                ).format(prefix=ctx.clean_prefix)
-            )
-            return
+
+    @githubmonitor.command(name="settings")
+    @commands.guild_only()
+    async def gh_settings(self, ctx: commands.Context) -> None:
+        """Show this server's delivery, channels, roles, and token state."""
         await self._send_settings(ctx)
 
     @githubmonitor.command(name="add")
@@ -1090,8 +1057,6 @@ class GitHubMonitor(commands.Cog):
         Flags: `announce: yes` posts the current release. `prerelease: yes` includes pre-releases.
         """
         assert ctx.guild is not None
-        if not await self._ensure_premium(ctx):
-            return
         parsed = parse_repo(repo)
         if parsed is None:
             await ctx.send(_("Give a project as `owner/repo` or a github.com URL."))
@@ -1163,7 +1128,8 @@ class GitHubMonitor(commands.Cog):
                         note += _(" Current release was not fully posted: {error}").format(error=deliver_error)
                 elif not destinations_for(settings):
                     note += _(
-                        " Nothing will be posted yet. Set a forum with `{prefix}ghmon forum` or a channel with `{prefix}ghmon channel`."
+                        " Nothing will be posted yet. Set a forum with `{prefix}ghmon forum set`"
+                        " or a channel with `{prefix}ghmon channel set`."
                     ).format(prefix=ctx.clean_prefix)
                 projects[key] = project
                 await self._save_projects(ctx.guild, projects)
@@ -1274,8 +1240,6 @@ class GitHubMonitor(commands.Cog):
     async def gh_check(self, ctx: commands.Context, repo: Optional[str] = None) -> None:
         """Check GitHub now instead of waiting for the next poll."""
         assert ctx.guild is not None
-        if not await self._ensure_premium(ctx):
-            return
         only = None
         if repo is not None:
             projects = await self._projects(ctx.guild)
@@ -1306,8 +1270,6 @@ class GitHubMonitor(commands.Cog):
 
     async def _manual_post(self, ctx: commands.Context, repo: str, *, test: bool) -> None:
         assert ctx.guild is not None
-        if not await self._ensure_premium(ctx):
-            return
         async with self._lock(ctx.guild.id):
             projects = await self._projects(ctx.guild)
             login = await self.config.user(ctx.author).github_login()
@@ -1372,8 +1334,6 @@ class GitHubMonitor(commands.Cog):
     async def gh_repair(self, ctx: commands.Context, repo: str) -> None:
         """Recreate a missing project forum post."""
         assert ctx.guild is not None
-        if not await self._ensure_premium(ctx):
-            return
         async with self._lock(ctx.guild.id):
             projects = await self._projects(ctx.guild)
             login = await self.config.user(ctx.author).github_login()
@@ -1397,10 +1357,19 @@ class GitHubMonitor(commands.Cog):
             return
         await ctx.send(_("Forum post ready: {url}").format(url=hub.jump_url))
 
-    @githubmonitor.group(name="forum", invoke_without_command=True)
+    @githubmonitor.group(name="forum")
     @commands.guild_only()
-    async def gh_forum(self, ctx: commands.Context, channel: Optional[discord.ForumChannel] = None) -> None:
-        """Set the forum where each project gets a post."""
+    async def gh_forum(self, ctx: commands.Context) -> None:
+        """Forum posts for watched projects.
+
+        ``[p]ghmon forum set`` chooses the forum. ``tag`` and ``cleartag``
+        control the tag applied to new posts.
+        """
+
+    @gh_forum.command(name="set")
+    @commands.guild_only()
+    async def gh_forum_set(self, ctx: commands.Context, channel: Optional[discord.ForumChannel] = None) -> None:
+        """Set the forum where each project gets a post. Omit the channel to see the current one."""
         assert ctx.guild is not None
         if channel is None:
             current = self._forum(ctx.guild, await self.config.guild(ctx.guild).forum_channel())
@@ -1456,12 +1425,21 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).forum_mode.set(cleaned)
         await ctx.send(_("Forum mode set to `{mode}`.").format(mode=cleaned))
 
-    @githubmonitor.group(name="channel", invoke_without_command=True)
+    @githubmonitor.group(name="channel")
     @commands.guild_only()
-    async def gh_channel(
+    async def gh_channel(self, ctx: commands.Context) -> None:
+        """Regular channel used when channel delivery is on.
+
+        ``[p]ghmon channel set`` chooses the channel. ``toggle`` turns posts
+        on or off. ``clear`` forgets the channel.
+        """
+
+    @gh_channel.command(name="set")
+    @commands.guild_only()
+    async def gh_channel_set(
         self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None
     ) -> None:
-        """Set the regular channel used when channel delivery is on."""
+        """Set the regular release channel. Omit the channel to see the current one."""
         assert ctx.guild is not None
         if channel is None:
             current = self._text(ctx.guild, await self.config.guild(ctx.guild).text_channel())
@@ -1564,7 +1542,7 @@ class GitHubMonitor(commands.Cog):
         """Extra role allowed to run mod-level GitHubMonitor commands.
 
         This does not replace the Permissions cog. Deny rules still win, and
-        admin commands (tokens, template, filters, activating premium) stay admin
+        admin commands (the server token, template, filters, and the staff role) stay admin
         unless a Permissions allow rule says otherwise.
         """
         assert ctx.guild is not None
@@ -1616,11 +1594,21 @@ class GitHubMonitor(commands.Cog):
         await self.config.guild(ctx.guild).template.set(template)
         await ctx.send(_("Template saved."))
 
-    @githubmonitor.group(name="filter", invoke_without_command=True)
+    @githubmonitor.group(name="filter")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def gh_filter(self, ctx: commands.Context) -> None:
-        """Show title/tag words that skip or require a release."""
+        """Skip or require releases by words in the tag and title.
+
+        ``[p]ghmon filter show`` lists the words. ``add``, ``remove``, and
+        ``clear`` change them.
+        """
+
+    @gh_filter.command(name="show")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def gh_filter_show(self, ctx: commands.Context) -> None:
+        """Show title and tag words that skip or require a release."""
         assert ctx.guild is not None
         ignored = await self.config.guild(ctx.guild).ignore_words()
         required = await self.config.guild(ctx.guild).require_words()
@@ -1777,61 +1765,26 @@ class GitHubMonitor(commands.Cog):
         with contextlib.suppress(discord.HTTPException):
             await ctx.author.send(_("Server token saved ({masked}).").format(masked=mask_secret(token)))
 
-    @githubmonitor.command(name="activate")
-    @commands.guild_only()
-    @commands.admin_or_permissions(manage_guild=True)
-    async def gh_activate(self, ctx: commands.Context, key: str) -> None:
-        """Redeem a premium key for this server."""
-        assert ctx.guild is not None
-        cleaned = key.strip().upper()
-        async with self._lock(ctx.guild.id):
-            licenses = dict(await self.config.licenses())
-            record = licenses.get(cleaned)
-            if not isinstance(record, dict):
-                await ctx.send(_("That key does not exist."))
-                return
-            expires = float(record.get("expires") or 0)
-            if expires and expires < _now():
-                await ctx.send(_("That key has expired."))
-                return
-            redeemed_guild = record.get("guild_id")
-            if redeemed_guild and int(redeemed_guild) != ctx.guild.id:
-                await ctx.send(_("That key was already redeemed in another server."))
-                return
-            record["guild_id"] = ctx.guild.id
-            record["redeemed_at"] = _now()
-            licenses[cleaned] = record
-            await self.config.licenses.set(licenses)
-            await self.config.guild(ctx.guild).premium.set(True)
-            await self.config.guild(ctx.guild).premium_expires.set(expires)
-            await self.config.guild(ctx.guild).license_key.set(cleaned)
-        if expires:
-            await ctx.send(_("Premium is active until <t:{ts}:f>.").format(ts=int(expires)))
-        else:
-            await ctx.send(_("Premium is active and does not expire."))
-
-    @githubmonitor.command(name="premium")
-    @commands.guild_only()
-    async def gh_premium(self, ctx: commands.Context) -> None:
-        """Show whether this server can post release feeds."""
-        assert ctx.guild is not None
-        active = await self._premium_active(ctx.guild)
-        required = await self.config.premium_required()
-        expires = await self.config.guild(ctx.guild).premium_expires()
-        if not required:
-            text = _("The global premium gate is off, so this server is allowed.")
-        elif not active:
-            text = _("Premium is not active on this server.")
-        elif expires:
-            text = _("Premium is active until <t:{ts}:f>.").format(ts=int(float(expires)))
-        else:
-            text = _("Premium is active and does not expire.")
-        await ctx.send(text)
-
     @githubmonitor.group(name="owner")
     @commands.is_owner()
     async def gh_owner(self, ctx: commands.Context) -> None:
-        """Bot-owner controls for the shared token, poll speed, and premium keys."""
+        """Bot-owner controls for the shared token and poll speed.
+
+        With no subcommand this opens Red's help menu.
+        ``[p]ghmon owner settings`` shows the current owner config.
+        """
+
+    @gh_owner.command(name="settings")
+    async def gh_owner_settings(self, ctx: commands.Context) -> None:
+        """Show the shared token and poll interval."""
+        token = await self.config.token()
+        seconds = await self.config.poll_seconds()
+        await ctx.send(
+            _("Shared token: {token}\nPoll interval: {seconds} seconds").format(
+                token=mask_secret(token),
+                seconds=int(seconds),
+            )
+        )
 
     @gh_owner.command(name="token")
     async def gh_owner_token(self, ctx: commands.Context) -> None:
@@ -1857,99 +1810,17 @@ class GitHubMonitor(commands.Cog):
         await self.config.poll_seconds.set(int(seconds))
         await ctx.send(_("Polling every {seconds} seconds.").format(seconds=int(seconds)))
 
-    @gh_owner.command(name="premiumrequired")
-    async def gh_owner_required(self, ctx: commands.Context, required: bool) -> None:
-        """Turn the premium gate on or off. Off is for your own testing."""
-        await self.config.premium_required.set(required)
-        await ctx.send(
-            _("Premium is now {state}.").format(state=_("required") if required else _("not required"))
-        )
-
-    @gh_owner.command(name="grant")
-    async def gh_owner_grant(
-        self, ctx: commands.Context, guild_id: Optional[int] = None, days: Optional[int] = None
-    ) -> None:
-        """Grant premium. Defaults to this server, with no expiry. `days` is optional."""
-        target = self.bot.get_guild(guild_id) if guild_id else ctx.guild
-        if target is None:
-            await ctx.send(_("I need a server ID, or run this inside the server."))
-            return
-        if days is not None and days <= 0:
-            await ctx.send(_("Days must be positive, or omit them for no expiry."))
-            return
-        expires = 0 if not days else _now() + (days * 86400)
-        await self.config.guild(target).premium.set(True)
-        await self.config.guild(target).premium_expires.set(expires)
-        await self.config.guild(target).license_key.set("owner-grant")
-        await ctx.send(_("Premium granted to {name} ({id}).").format(name=target.name, id=target.id))
-
-    @gh_owner.command(name="revoke")
-    async def gh_owner_revoke(self, ctx: commands.Context, guild_id: Optional[int] = None) -> None:
-        """Remove premium from a server. Watched projects are kept."""
-        target = self.bot.get_guild(guild_id) if guild_id else ctx.guild
-        if target is None:
-            await ctx.send(_("I need a server ID, or run this inside the server."))
-            return
-        await self.config.guild(target).premium.set(False)
-        await self.config.guild(target).premium_expires.set(0)
-        await self.config.guild(target).license_key.set(None)
-        await ctx.send(_("Premium removed from {name}.").format(name=target.name))
-
-    @gh_owner.command(name="key")
-    async def gh_owner_key(self, ctx: commands.Context, days: Optional[int] = None, *, note: str = "") -> None:
-        """Create a one-server premium key. Omit days for a key that does not expire."""
-        if days is not None and days <= 0:
-            await ctx.send(_("Days must be positive, or omit them."))
-            return
-        key = _make_key()
-        record = {
-            "created": _now(),
-            "expires": 0 if not days else _now() + (days * 86400),
-            "note": note[:200],
-            "guild_id": None,
-            "redeemed_at": None,
-        }
-        licenses = dict(await self.config.licenses())
-        licenses[key] = record
-        await self.config.licenses.set(licenses)
-        try:
-            await ctx.author.send(_("Premium key: `{key}`").format(key=key))
-        except discord.HTTPException:
-            await ctx.send(_("I couldn't DM you. Key (delete this message): `{key}`").format(key=key))
-            return
-        await ctx.send(_("Key created and sent to your DMs."))
-
-    @gh_owner.command(name="revokekey")
-    async def gh_owner_revokekey(self, ctx: commands.Context, key: str) -> None:
-        """Delete an unused or used key. This does not edit servers that already redeemed it."""
-        cleaned = key.strip().upper()
-        licenses = dict(await self.config.licenses())
-        if cleaned not in licenses:
-            await ctx.send(_("That key does not exist."))
-            return
-        licenses.pop(cleaned)
-        await self.config.licenses.set(licenses)
-        await ctx.send(_("Key deleted."))
-
-    @gh_owner.command(name="keys")
-    async def gh_owner_keys(self, ctx: commands.Context) -> None:
-        """List premium keys and whether they have been redeemed."""
-        licenses = await self.config.licenses()
-        if not licenses:
-            await ctx.send(_("No keys."))
-            return
-        lines = []
-        for key, record in licenses.items():
-            if not isinstance(record, dict):
-                continue
-            guild_id = record.get("guild_id") or "unused"
-            lines.append("{} → {}".format(key, guild_id))
-        for page in pagify("\n".join(lines), page_length=1800):
-            await ctx.send(box(page))
-
-    @commands.group(name="ghaccount", invoke_without_command=True)
+    @commands.group(name="ghaccount")
     async def ghaccount(self, ctx: commands.Context) -> None:
-        """Link your GitHub login and, optionally, a personal token."""
+        """Link your GitHub login and, optionally, a personal token.
+
+        With no subcommand this opens Red's help menu.
+        ``[p]ghaccount settings`` shows what is saved for you.
+        """
+
+    @ghaccount.command(name="settings")
+    async def gh_account_settings(self, ctx: commands.Context) -> None:
+        """Show your linked GitHub login and whether a personal token is saved."""
         login = await self.config.user(ctx.author).github_login()
         token = await self.config.user(ctx.author).token()
         await ctx.send(

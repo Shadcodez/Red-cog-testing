@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-SCHEMA = 1
+SCHEMA = 2
 CONFIG_ID = 1196571983
 DEFAULT_POLL = 180
 MIN_POLL = 60
@@ -40,9 +40,8 @@ DATA_STATEMENT = (
     "This cog stores the Discord user ID of who added each watched repository and of users who "
     "link a GitHub login. Optional GitHub personal access tokens (bot-wide, per server, or per "
     "user) are stored in Red's config so the bot can read private repositories and use a higher "
-    "API rate limit. Premium license keys and the servers they are redeemed on are stored. "
-    "Release bodies are not kept after they are posted. Use [p]mydata forgetme to delete the "
-    "calling user's link, token, and attribution."
+    "API rate limit. Release bodies are not kept after they are posted. Use [p]mydata forgetme "
+    "to delete the calling user's link, token, and attribution."
 )
 
 
