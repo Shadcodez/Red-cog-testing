@@ -87,7 +87,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.3.0"
+    __version__ = "1.3.1"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -495,9 +495,14 @@ class GitHubMonitor(commands.Cog):
             if duration is not None:
                 attempt["auto_archive_duration"] = duration
             try:
-                return await forum.create_thread(**attempt)
+                created = await forum.create_thread(**attempt)
             except discord.HTTPException as exc:
                 last_error = exc
+                continue
+            thread = getattr(created, "thread", created)
+            if isinstance(thread, discord.Thread):
+                return thread
+            raise RuntimeError("Discord did not return a forum thread.")
         raise RuntimeError(
             "I couldn't create the forum post{}. Check the forum's post permissions and tags.".format(
                 " ({})".format(last_error) if last_error else ""
