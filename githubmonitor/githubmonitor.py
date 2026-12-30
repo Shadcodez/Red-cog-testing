@@ -94,7 +94,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.4.1"
+    __version__ = "1.4.2"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
