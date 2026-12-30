@@ -36,11 +36,14 @@ from .parsing import (
     MAX_POLL,
     MIN_CHANGELOG,
     MIN_POLL,
+    OLD_DEFAULT_POLL,
     SCHEMA,
     SEEN_LIMIT,
     destinations_for,
+    format_interval,
     mask_secret,
     normalize_token,
+    parse_interval,
     parse_repo,
     project_key,
     release_allowed,
@@ -87,7 +90,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.3.1"
+    __version__ = "1.3.2"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -126,6 +129,7 @@ class GitHubMonitor(commands.Cog):
     async def cog_load(self) -> None:
         self._session = aiohttp.ClientSession()
         await self._drop_stored_licenses()
+        await self._apply_poll_default()
         self.bot.add_permissions_hook(self._permissions_hook)
         self._task = asyncio.create_task(self._poll_loop(), name="githubmonitor.poll")
 
@@ -151,6 +155,17 @@ class GitHubMonitor(commands.Cog):
             await group.premium_expires.clear()
             await group.license_key.clear()
         await self.config.schema.set(SCHEMA)
+
+    async def _apply_poll_default(self) -> None:
+        """Move installs still on the old 3-minute default to once a day."""
+        raw = await self.config.poll_seconds()
+        try:
+            current = int(raw)
+        except (TypeError, ValueError):
+            await self.config.poll_seconds.set(DEFAULT_POLL)
+            return
+        if current == OLD_DEFAULT_POLL:
+            await self.config.poll_seconds.set(DEFAULT_POLL)
 
     def cog_unload(self) -> None:
         with contextlib.suppress(Exception):
@@ -1838,9 +1853,9 @@ class GitHubMonitor(commands.Cog):
         token = await self.config.token()
         seconds = await self.config.poll_seconds()
         await ctx.send(
-            _("Shared token: {token}\nPoll interval: {seconds} seconds").format(
+            _("Shared token: {token}\nChecking GitHub every {interval}.").format(
                 token=mask_secret(token),
-                seconds=int(seconds),
+                interval=format_interval(int(seconds)),
             )
         )
 
@@ -1869,10 +1884,23 @@ class GitHubMonitor(commands.Cog):
         await ctx.send(_("Shared GitHub token removed."))
 
     @gh_owner.command(name="interval")
-    async def gh_owner_interval(self, ctx: commands.Context, seconds: commands.Range[int, MIN_POLL, MAX_POLL]) -> None:
-        """How often to poll GitHub, in seconds (60-86400)."""
-        await self.config.poll_seconds.set(int(seconds))
-        await ctx.send(_("Polling every {seconds} seconds.").format(seconds=int(seconds)))
+    async def gh_owner_interval(self, ctx: commands.Context, interval: str) -> None:
+        """How often to check GitHub. Default is once a day.
+
+        ``1d``, ``12h``, ``30m``, ``daily``, or a number of seconds.
+        Minimum 1 minute. Maximum 7 days.
+        """
+        parsed = parse_interval(interval)
+        if parsed is None or parsed < MIN_POLL or parsed > MAX_POLL:
+            await ctx.send(
+                _("Use `1d`, `12h`, `30m`, or seconds. Minimum {minimum}. Maximum {maximum}.").format(
+                    minimum=format_interval(MIN_POLL),
+                    maximum=format_interval(MAX_POLL),
+                )
+            )
+            return
+        await self.config.poll_seconds.set(parsed)
+        await ctx.send(_("Checking GitHub every {interval}.").format(interval=format_interval(parsed)))
 
     @commands.group(name="ghaccount")
     async def ghaccount(self, ctx: commands.Context) -> None:

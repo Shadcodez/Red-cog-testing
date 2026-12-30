@@ -168,7 +168,7 @@ Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]gh
 | `[p]ghmon set limit <100-3500>` | How much changelog to include |
 | `[p]ghmon settings` | Current delivery, channels, roles, and token state |
 | `[p]ghmon filter show` | List ignore or require words. `add`, `remove`, and `clear` change them |
-| `[p]ghmon owner interval <seconds>` | Poll speed. Default 180. Minimum 60 |
+| `[p]ghmon owner interval <time>` | How often to check GitHub. Default `1d`. Examples: `12h`, `30m`, `86400`. Minimum 1 minute, maximum 7 days |
 
 The first time a project is added, releases already on GitHub are marked seen. If the bot was offline and several releases piled up, it posts the newest three and skips the older ones so a channel is not flooded. Turning pre-releases or a filter on later does not replay old tags.
 

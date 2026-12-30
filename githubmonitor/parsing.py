@@ -7,9 +7,10 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 SCHEMA = 2
 CONFIG_ID = 1196571983
-DEFAULT_POLL = 180
+DEFAULT_POLL = 86400
 MIN_POLL = 60
-MAX_POLL = 86400
+MAX_POLL = 604800
+OLD_DEFAULT_POLL = 180
 DEFAULT_CHANGELOG = 1500
 MAX_CHANGELOG = 3500
 MIN_CHANGELOG = 100
@@ -204,6 +205,42 @@ def resolved_settings(guild_data: Mapping[str, object], project: Mapping[str, ob
         "require_words": list(guild_data.get("require_words") or []),  # type: ignore[arg-type]
         "forum_tag": guild_data.get("forum_tag"),
     }
+
+
+def format_interval(seconds: int) -> str:
+    value = int(seconds)
+    if value % 86400 == 0 and value >= 86400:
+        days = value // 86400
+        return "1 day" if days == 1 else "{} days".format(days)
+    if value % 3600 == 0 and value >= 3600:
+        hours = value // 3600
+        return "1 hour" if hours == 1 else "{} hours".format(hours)
+    if value % 60 == 0 and value >= 60:
+        minutes = value // 60
+        return "1 minute" if minutes == 1 else "{} minutes".format(minutes)
+    return "{} seconds".format(value)
+
+
+_INTERVAL = re.compile(r"^(\d+)\s*([smhd])?$", re.IGNORECASE)
+
+
+def parse_interval(text: str) -> Optional[int]:
+    """Turn ``1d``, ``12h``, ``30m``, ``daily``, or raw seconds into seconds."""
+    cleaned = text.strip().lower()
+    if cleaned in {"day", "daily"}:
+        return 86400
+    if cleaned == "week":
+        return 604800
+    match = _INTERVAL.fullmatch(cleaned)
+    if match is None:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2) or "s"
+    scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    try:
+        return amount * scale
+    except OverflowError:
+        return None
 
 
 def destinations_for(settings: Mapping[str, object]) -> List[str]:
