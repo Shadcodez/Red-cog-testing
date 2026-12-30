@@ -38,6 +38,15 @@ Admin commands (server token, template, filters, choosing the staff role) need t
 
 Bot-owner commands under `[p]ghmon owner` cannot be opened up by the Permissions cog.
 
+Anyone can ask for a repository to be watched. That does not add it.
+
+```
+[p]ghmon set requestchannel #staff-feed
+[p]requestwatch owner/repo
+```
+
+The request is posted in that channel with ✅ and ❌. A mod, someone with Manage Guild, or the staff role can react. ✅ adds the repo to the current monitor. ❌ drops the request. The person who asked is not told which one happened. The bot needs **Add Reactions**, **Read Message History**, and **Manage Messages** in that channel.
+
 ## GitHub token
 
 A token is optional. Public repositories work without one. You need one only when a repository is private, or when you watch enough projects to pass GitHub's anonymous limit (about 60 requests an hour from the bot's address). A read token raises that to 5,000 an hour.
@@ -163,7 +172,9 @@ Changelog text cannot ping `@everyone` or `@here`. Only the role set with `[p]gh
 | --- | --- |
 | `[p]ghmon set prerelease` | Also post GitHub pre-releases. Drafts are never posted |
 | `[p]ghmon set pingrole [role]` | Mention a role. Omit to clear. Cannot be @everyone |
-| `[p]ghmon set staffrole [role]` | Extra role for mod-level commands |
+| `[p]ghmon set staffrole [role]` | Extra role for mod-level commands and for approving watch requests |
+| `[p]ghmon set requestchannel [#channel]` | Where `[p]requestwatch` posts. Omit the channel to clear it |
+| `[p]requestwatch <owner/repo or url>` | Anyone can ask. Staff use ✅ or ❌. The requester is not told the result |
 | `[p]ghmon set color [colour]` | Embed colour. Omit to use the bot default |
 | `[p]ghmon set limit <100-3500>` | How much changelog to include |
 | `[p]ghmon settings` | Current delivery, channels, roles, and token state |

@@ -85,12 +85,16 @@ class RemoveFlags(commands.FlagConverter, case_insensitive=True):
     deletepost: bool = commands.flag(name="deletepost", default=False, description="Delete the forum post too")
 
 
+CHECK_EMOJI = "\N{WHITE HEAVY CHECK MARK}"
+DENY_EMOJI = "\N{CROSS MARK}"
+
+
 @cog_i18n(_)
 class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.3.2"
+    __version__ = "1.4.0"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -119,6 +123,8 @@ class GitHubMonitor(commands.Cog):
             ignore_words=[],
             require_words=[],
             projects={},
+            request_channel=None,
+            watch_requests={},
         )
         self.config.register_user(github_login=None, token=None)
         self._session: Optional[aiohttp.ClientSession] = None
@@ -200,6 +206,14 @@ class GitHubMonitor(commands.Cog):
                     changed = True
             if changed:
                 await self.config.guild_from_id(int(guild_id)).projects.set(projects)
+            requests = dict(data.get("watch_requests") or {})
+            kept = {
+                message_id: record
+                for message_id, record in requests.items()
+                if not (isinstance(record, dict) and record.get("requester_id") == user_id)
+            }
+            if len(kept) != len(requests):
+                await self.config.guild_from_id(int(guild_id)).watch_requests.set(kept)
         await self.config.user_from_id(user_id).clear()
 
     def format_help_for_context(self, ctx: commands.Context) -> str:
@@ -1027,6 +1041,12 @@ class GitHubMonitor(commands.Cog):
         staff = self._role(guild, data.get("staff_role"))
         ping = self._role(guild, data.get("mention_role"))
         embed.add_field(name=_("Staff role"), value=staff.mention if staff else _("not set"), inline=True)
+        request_channel = self._text(guild, data.get("request_channel"))
+        embed.add_field(
+            name=_("Request channel"),
+            value=request_channel.mention if isinstance(request_channel, discord.TextChannel) else _("not set"),
+            inline=True,
+        )
         embed.add_field(name=_("Ping role"), value=ping.mention if ping else _("not set"), inline=True)
         embed.add_field(
             name=_("Pre-releases"),
@@ -1079,89 +1099,355 @@ class GitHubMonitor(commands.Cog):
         Flags: `announce: yes` posts the current release. `prerelease: yes` includes pre-releases.
         """
         assert ctx.guild is not None
-        parsed = parse_repo(repo)
-        if parsed is None:
-            await ctx.send(_("Give a project as `owner/repo` or a github.com URL."))
+        owner, name = await self._owners_from_command(ctx, repo)
+        if owner is None or name is None:
             return
-        owner, name = parsed
-        if owner.lower() == "@me":
-            login = await self.config.user(ctx.author).github_login()
-            if not login:
-                await ctx.send(
-                    _("Link your GitHub login first with `{prefix}ghaccount link <username>`.").format(
-                        prefix=ctx.clean_prefix
-                    )
+        async with ctx.typing():
+            _ok, text = await self._add_resolved(
+                ctx.guild,
+                owner,
+                name,
+                added_by=ctx.author.id,
+                announce=bool(flags.announce),
+                include_prerelease=flags.prerelease,
+                prefix=ctx.clean_prefix,
+            )
+        await ctx.send(text)
+
+    @commands.command(name="requestwatch")
+    @commands.guild_only()
+    @commands.cooldown(1, 30, commands.BucketType.user)
+    async def requestwatch(self, ctx: commands.Context, repo: str) -> None:
+        """Ask staff to watch a GitHub repository.
+
+        `repo` is `owner/repo` or a github.com URL. A mod, someone with
+        Manage Guild, or the staff role reacts in the request channel.
+        You are not told whether it was added or denied.
+        """
+        assert ctx.guild is not None
+        owner, name = await self._owners_from_command(ctx, repo)
+        if owner is None or name is None:
+            return
+        channel = self._text(ctx.guild, await self.config.guild(ctx.guild).request_channel())
+        if not isinstance(channel, discord.TextChannel):
+            await ctx.send(
+                _("This server has no request channel. A mod can set one with `{prefix}ghmon set requestchannel`.").format(
+                    prefix=ctx.clean_prefix
                 )
-                return
-            owner = str(login)
+            )
+            return
+        me = ctx.guild.me
+        if me is None:
+            await ctx.send(_("I could not see my own permissions in that channel."))
+            return
+        perms = channel.permissions_for(me)
+        if not perms.send_messages or not perms.add_reactions or not perms.read_message_history:
+            await ctx.send(
+                _("I need Send Messages, Add Reactions, and Read Message History in {channel}.").format(
+                    channel=channel.mention
+                )
+            )
+            return
         async with ctx.typing():
             try:
-                source, data = await self._fetch_repo(
+                _source, data = await self._fetch_repo(
                     ctx.guild, owner, name, user_id=ctx.author.id, include_user=True
                 )
             except GitHubError as exc:
                 await ctx.send(_("GitHub error ({status}): {message}").format(status=exc.status, message=exc.message))
                 return
-            canonical_owner = str((data.get("owner") or {}).get("login") or owner)
-            canonical_repo = str(data.get("name") or name)
-            key = project_key(canonical_owner, canonical_repo)
-            async with self._lock(ctx.guild.id):
-                projects = await self._projects(ctx.guild)
-                if key in projects:
-                    await ctx.send(_("Already watching `{key}`.").format(key=key))
-                    return
-                token_source = "user" if source == "user" else "auto"
-                project = self._blank_project(
-                    data,
-                    added_by=ctx.author.id,
-                    token_source=token_source,
-                    include_prerelease=flags.prerelease,
-                )
-                try:
-                    _etag, releases = await self._fetch_releases(
-                        ctx.guild, project, etag=None, ignore_etag=True
-                    )
-                except GitHubError as exc:
-                    await ctx.send(_("GitHub error ({status}): {message}").format(status=exc.status, message=exc.message))
-                    return
-                releases = releases or []
-                seen = [int(item["id"]) for item in releases if item.get("id") and not item.get("draft")]
-                project["seen_ids"] = seen[-SEEN_LIMIT:]
-                project["etag"] = _etag
-                latest = next((item for item in releases if not item.get("draft")), None)
-                if latest:
-                    project["last_release_id"] = int(latest["id"])
-                    project["last_tag"] = str(latest.get("tag_name") or "")
-                    project["last_published"] = latest.get("published_at")
-                guild_data = await self.config.guild(ctx.guild).all()
-                settings = resolved_settings(guild_data, project)
-                note = ""
-                if "forum" in destinations_for(settings):
-                    try:
-                        hub = await self._ensure_hub(ctx.guild, project, settings, latest)
-                    except Exception as exc:
-                        await ctx.send(_("I could not create the forum post: {error}").format(error=exc))
-                        return
-                    if hub is not None:
-                        note = _(" Forum post: {url}").format(url=hub.jump_url)
-                if flags.announce and latest:
-                    _done, deliver_error = await self._deliver(ctx.guild, guild_data, project, latest)
-                    if deliver_error:
-                        note += _(" Current release was not fully posted: {error}").format(error=deliver_error)
-                elif not destinations_for(settings):
-                    note += _(
-                        " Nothing will be posted yet. Set a forum with `{prefix}ghmon forum set`"
-                        " or a channel with `{prefix}ghmon channel set`."
-                    ).format(prefix=ctx.clean_prefix)
-                projects[key] = project
-                await self._save_projects(ctx.guild, projects)
-        await ctx.send(
-            _("Watching [{name}]({url}). Existing releases were marked as seen so history is not replayed.{note}").format(
-                name="{}/{}".format(project["owner"], project["repo"]),
-                url=project["html_url"],
-                note=note,
-            )
+        canonical_owner = str((data.get("owner") or {}).get("login") or owner)
+        canonical_repo = str(data.get("name") or name)
+        key = project_key(canonical_owner, canonical_repo)
+        url = str(data.get("html_url") or "https://github.com/{}/{}".format(canonical_owner, canonical_repo))
+        body = self._request_body(
+            key=key,
+            url=url,
+            requester_name=ctx.author.display_name,
+            requester_id=ctx.author.id,
+            pending=True,
         )
+        async with self._lock(ctx.guild.id):
+            projects = await self._projects(ctx.guild)
+            if key in projects:
+                await ctx.send(_("Already watching `{key}`.").format(key=key))
+                return
+            pending = dict(await self.config.guild(ctx.guild).watch_requests())
+            if any(isinstance(item, dict) and item.get("key") == key for item in pending.values()):
+                await ctx.send(_("That project is already waiting for staff."))
+                return
+            if len(pending) >= 30:
+                await ctx.send(_("There are too many open requests. Try again after staff clear some."))
+                return
+        try:
+            message = await channel.send(body, allowed_mentions=discord.AllowedMentions.none())
+            await message.add_reaction(CHECK_EMOJI)
+            await message.add_reaction(DENY_EMOJI)
+        except discord.HTTPException as exc:
+            await ctx.send(_("I could not post the request: {error}").format(error=exc))
+            return
+        record = {
+            "channel_id": channel.id,
+            "requester_id": ctx.author.id,
+            "requester_name": str(ctx.author.display_name)[:80],
+            "owner": canonical_owner,
+            "repo": canonical_repo,
+            "key": key,
+            "url": url,
+            "created": _now(),
+        }
+        async with self._lock(ctx.guild.id):
+            projects = await self._projects(ctx.guild)
+            pending = dict(await self.config.guild(ctx.guild).watch_requests())
+            if key in projects or any(isinstance(item, dict) and item.get("key") == key for item in pending.values()):
+                with contextlib.suppress(discord.HTTPException):
+                    await message.delete()
+                await ctx.send(_("That project is already watched or already waiting for staff."))
+                return
+            pending[str(message.id)] = record
+            await self.config.guild(ctx.guild).watch_requests.set(pending)
+        await ctx.send(_("Request sent to {channel}. You will not be notified of the decision.").format(channel=channel.mention))
+
+    async def _owners_from_command(
+        self, ctx: commands.Context, repo: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        parsed = parse_repo(repo)
+        if parsed is None:
+            await ctx.send(_("Give a project as `owner/repo` or a github.com URL."))
+            return None, None
+        owner, name = parsed
+        if owner.lower() != "@me":
+            return owner, name
+        login = await self.config.user(ctx.author).github_login()
+        if not login:
+            await ctx.send(
+                _("Link your GitHub login first with `{prefix}ghaccount link <username>`.").format(
+                    prefix=ctx.clean_prefix
+                )
+            )
+            return None, None
+        return str(login), name
+
+    async def _add_resolved(
+        self,
+        guild: discord.Guild,
+        owner: str,
+        name: str,
+        *,
+        added_by: int,
+        announce: bool,
+        include_prerelease: Optional[bool],
+        prefix: str,
+    ) -> Tuple[bool, str]:
+        try:
+            source, data = await self._fetch_repo(guild, owner, name, user_id=added_by, include_user=True)
+        except GitHubError as exc:
+            return False, _("GitHub error ({status}): {message}").format(status=exc.status, message=exc.message)
+        canonical_owner = str((data.get("owner") or {}).get("login") or owner)
+        canonical_repo = str(data.get("name") or name)
+        key = project_key(canonical_owner, canonical_repo)
+        async with self._lock(guild.id):
+            projects = await self._projects(guild)
+            if key in projects:
+                return False, _("Already watching `{key}`.").format(key=key)
+            token_source = "user" if source == "user" else "auto"
+            project = self._blank_project(
+                data,
+                added_by=added_by,
+                token_source=token_source,
+                include_prerelease=include_prerelease,
+            )
+            try:
+                _etag, releases = await self._fetch_releases(guild, project, etag=None, ignore_etag=True)
+            except GitHubError as exc:
+                return False, _("GitHub error ({status}): {message}").format(status=exc.status, message=exc.message)
+            releases = releases or []
+            seen = [int(item["id"]) for item in releases if item.get("id") and not item.get("draft")]
+            project["seen_ids"] = seen[-SEEN_LIMIT:]
+            project["etag"] = _etag
+            latest = next((item for item in releases if not item.get("draft")), None)
+            if latest:
+                project["last_release_id"] = int(latest["id"])
+                project["last_tag"] = str(latest.get("tag_name") or "")
+                project["last_published"] = latest.get("published_at")
+            guild_data = await self.config.guild(guild).all()
+            settings = resolved_settings(guild_data, project)
+            note = ""
+            if "forum" in destinations_for(settings):
+                try:
+                    hub = await self._ensure_hub(guild, project, settings, latest)
+                except Exception as exc:
+                    return False, _("I could not create the forum post: {error}").format(error=exc)
+                if hub is not None:
+                    note = _(" Forum post: {url}").format(url=hub.jump_url)
+            if announce and latest:
+                _done, deliver_error = await self._deliver(guild, guild_data, project, latest)
+                if deliver_error:
+                    note += _(" Current release was not fully posted: {error}").format(error=deliver_error)
+            elif not destinations_for(settings):
+                note += _(
+                    " Nothing will be posted yet. Set a forum with `{prefix}ghmon forum set`"
+                    " or a channel with `{prefix}ghmon channel set`."
+                ).format(prefix=prefix)
+            projects[key] = project
+            await self._save_projects(guild, projects)
+        return True, _(
+            "Watching [{name}]({url}). Existing releases were marked as seen so history is not replayed.{note}"
+        ).format(
+            name="{}/{}".format(project["owner"], project["repo"]),
+            url=project["html_url"],
+            note=note,
+        )
+
+    def _request_body(
+        self,
+        *,
+        key: str,
+        url: str,
+        requester_name: str,
+        requester_id: Optional[int],
+        pending: bool,
+        detail: str = "",
+    ) -> str:
+        who = requester_name
+        if requester_id:
+            who = "{} (`{}`)".format(requester_name, requester_id)
+        lines = [
+            _("**Watch request:** [{name}]({url})").format(name=key, url=url),
+            _("Asked by {who}. They are not notified of the decision.").format(who=who),
+        ]
+        if pending:
+            lines.append(_("{} add it to the monitor. {} deny it.").format(CHECK_EMOJI, DENY_EMOJI))
+        if detail:
+            lines.append(detail)
+        return "\n".join(lines)[:2000]
+
+    async def _can_review(self, member: discord.Member) -> bool:
+        if await self.bot.is_owner(member):
+            return True
+        if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
+            return True
+        if await self.bot.is_mod(member):
+            return True
+        staff_id = await self.config.guild(member.guild).staff_role()
+        return bool(staff_id and member.get_role(int(staff_id)))
+
+    async def _close_request(self, message: discord.Message, content: str) -> None:
+        with contextlib.suppress(discord.HTTPException):
+            await message.edit(content=content[:2000], allowed_mentions=discord.AllowedMentions.none())
+        with contextlib.suppress(discord.HTTPException):
+            await message.clear_reaction(CHECK_EMOJI)
+            await message.clear_reaction(DENY_EMOJI)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.guild_id is None:
+            return
+        emoji_name = getattr(payload.emoji, "name", None) or str(payload.emoji)
+        if emoji_name not in {CHECK_EMOJI, DENY_EMOJI}:
+            return
+        if self.bot.user is not None and payload.user_id == self.bot.user.id:
+            return
+        guild = self.bot.get_guild(int(payload.guild_id))
+        if guild is None:
+            return
+        requests = await self.config.guild(guild).watch_requests()
+        record = requests.get(str(payload.message_id)) if isinstance(requests, dict) else None
+        if not isinstance(record, dict):
+            return
+        member = payload.member if isinstance(payload.member, discord.Member) else guild.get_member(payload.user_id)
+        if member is None:
+            with contextlib.suppress(discord.HTTPException):
+                member = await guild.fetch_member(payload.user_id)
+        if not isinstance(member, discord.Member) or member.bot:
+            return
+        channel = self._text(guild, record.get("channel_id"))
+        if not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            message = await channel.fetch_message(payload.message_id)
+        except discord.HTTPException:
+            return
+        if not await self._can_review(member):
+            with contextlib.suppress(discord.HTTPException):
+                await message.remove_reaction(payload.emoji, member)
+            return
+        await self._settle_request(guild, message, approve=emoji_name == CHECK_EMOJI)
+
+    async def _settle_request(self, guild: discord.Guild, message: discord.Message, *, approve: bool) -> None:
+        key = str(message.id)
+        async with self._lock(guild.id):
+            current = dict(await self.config.guild(guild).watch_requests() or {})
+            record = current.get(key)
+            if not isinstance(record, dict):
+                return
+            current.pop(key, None)
+            await self.config.guild(guild).watch_requests.set(current)
+        if not approve:
+            await self._close_request(
+                message,
+                self._request_body(
+                    key=str(record.get("key") or "repository"),
+                    url=str(record.get("url") or ""),
+                    requester_name=str(record.get("requester_name") or "someone"),
+                    requester_id=record.get("requester_id"),
+                    pending=False,
+                    detail=_("Denied."),
+                ),
+            )
+            return
+        prefix = ""
+        with contextlib.suppress(Exception):
+            prefixes = await self.bot.get_valid_prefixes(guild)
+            prefix = prefixes[0] if prefixes else ""
+        ok, text = await self._add_resolved(
+            guild,
+            str(record.get("owner") or ""),
+            str(record.get("repo") or ""),
+            added_by=int(record.get("requester_id") or 0),
+            announce=False,
+            include_prerelease=None,
+            prefix=prefix,
+        )
+        if ok:
+            await self._close_request(
+                message,
+                self._request_body(
+                    key=str(record.get("key") or "repository"),
+                    url=str(record.get("url") or ""),
+                    requester_name=str(record.get("requester_name") or "someone"),
+                    requester_id=record.get("requester_id"),
+                    pending=False,
+                    detail=text,
+                ),
+            )
+            return
+        already = False
+        async with self._lock(guild.id):
+            projects = await self._projects(guild)
+            if str(record.get("key") or "") in projects:
+                already = True
+            else:
+                current = dict(await self.config.guild(guild).watch_requests() or {})
+                current[key] = record
+                await self.config.guild(guild).watch_requests.set(current)
+        if already:
+            await self._close_request(message, text)
+            return
+        await self._close_request(
+            message,
+            self._request_body(
+                key=str(record.get("key") or "repository"),
+                url=str(record.get("url") or ""),
+                requester_name=str(record.get("requester_name") or "someone"),
+                requester_id=record.get("requester_id"),
+                pending=True,
+                detail=text,
+            ),
+        )
+        with contextlib.suppress(discord.HTTPException):
+            await message.add_reaction(CHECK_EMOJI)
+            await message.add_reaction(DENY_EMOJI)
 
     @githubmonitor.command(name="remove")
     @commands.guild_only()
@@ -1509,7 +1795,7 @@ class GitHubMonitor(commands.Cog):
     async def gh_set(self, ctx: commands.Context) -> None:
         """Server defaults.
 
-        Delivery, pre-releases, mention role, staff role, colour, changelog limit, and the text template.
+        Delivery, pre-releases, mention role, staff role, request channel, colour, changelog limit, and the text template.
         """
 
     @gh_set.command(name="delivery")
@@ -1585,6 +1871,18 @@ class GitHubMonitor(commands.Cog):
             return
         await self.config.guild(ctx.guild).staff_role.set(role.id)
         await ctx.send(_("Staff role set to {role}.").format(role=role.mention))
+
+    @gh_set.command(name="requestchannel")
+    @commands.guild_only()
+    async def gh_requestchannel(self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None) -> None:
+        """Channel where watch requests are posted. Omit to clear."""
+        assert ctx.guild is not None
+        if channel is None:
+            await self.config.guild(ctx.guild).request_channel.set(None)
+            await ctx.send(_("Request channel cleared."))
+            return
+        await self.config.guild(ctx.guild).request_channel.set(channel.id)
+        await ctx.send(_("Watch requests will be posted in {channel}.").format(channel=channel.mention))
 
     @gh_set.command(name="color", aliases=["colour"])
     @commands.guild_only()

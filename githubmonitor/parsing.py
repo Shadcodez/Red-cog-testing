@@ -41,8 +41,9 @@ DATA_STATEMENT = (
     "This cog stores the Discord user ID of who added each watched repository and of users who "
     "link a GitHub login. Optional GitHub personal access tokens (bot-wide, per server, or per "
     "user) are stored in Red's config so the bot can read private repositories and use a higher "
-    "API rate limit. Release bodies are not kept after they are posted. Use [p]mydata forgetme "
-    "to delete the calling user's link, token, and attribution."
+    "API rate limit. Release bodies are not kept after they are posted. A pending watch request "
+    "stores the Discord user ID of who asked until staff act on it. Use [p]mydata forgetme "
+    "to delete the calling user's link, token, attribution, and pending requests."
 )
 
 
