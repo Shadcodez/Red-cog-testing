@@ -94,7 +94,7 @@ class GitHubMonitor(commands.Cog):
     """Post GitHub releases into a forum thread, a regular channel, or both."""
 
     __author__ = "Shadow6six"
-    __version__ = "1.4.0"
+    __version__ = "1.4.1"
     __red_end_user_data_statement__ = DATA_STATEMENT
 
     def __init__(self, bot: Red) -> None:
@@ -115,7 +115,7 @@ class GitHubMonitor(commands.Cog):
             forum_tag=None,
             text_channel=None,
             text_enabled=False,
-            forum_mode="thread",
+            forum_mode="edit",
             include_prerelease=False,
             changelog_limit=DEFAULT_CHANGELOG,
             template=None,
@@ -591,6 +591,19 @@ class GitHubMonitor(commands.Cog):
             await target.send(**kwargs)
             first = False
 
+    async def _matching_hub(
+        self, forum: discord.ForumChannel, owner: str, repo: str
+    ) -> Optional[discord.Thread]:
+        title = forum_thread_title(owner, repo).casefold()
+        for thread in list(forum.threads):
+            if thread.name.casefold() == title:
+                return thread
+        with contextlib.suppress(discord.HTTPException):
+            async for thread in forum.archived_threads(limit=100):
+                if thread.name.casefold() == title:
+                    return thread
+        return None
+
     async def _ensure_hub(
         self,
         guild: discord.Guild,
@@ -602,23 +615,40 @@ class GitHubMonitor(commands.Cog):
         if forum is None:
             return None
         thread = await self._thread(guild, project.get("thread_id"))
-        if thread is not None and thread.parent_id == forum.id:
+        if thread is None or thread.parent_id != forum.id:
+            thread = await self._matching_hub(forum, str(project["owner"]), str(project["repo"]))
+        if thread is not None:
+            project["thread_id"] = thread.id
             await self._prepare_thread(thread)
             return thread
+        mode = str(settings.get("forum_mode") or "edit")
         colour = await self._colour(forum, settings)
-        embed = project_embed(
-            owner=project["owner"],
-            repo=project["repo"],
-            repo_url=project["html_url"],
-            description=str(project.get("description") or ""),
-            colour=colour,
-            forum_mode=str(settings.get("forum_mode") or "thread"),
-            latest=latest,
-        )
+        starter = latest if latest and not latest.get("draft") else None
+        if mode == "edit" and starter is not None:
+            embed = release_embed(
+                owner=project["owner"],
+                repo=project["repo"],
+                repo_url=project["html_url"],
+                release=starter,
+                changelog_limit=int(settings.get("changelog_limit") or 1500),
+                colour=colour,
+            )
+            content = release_url(starter, project["html_url"])
+        else:
+            embed = project_embed(
+                owner=project["owner"],
+                repo=project["repo"],
+                repo_url=project["html_url"],
+                description=str(project.get("description") or ""),
+                colour=colour,
+                forum_mode=mode,
+                latest=starter,
+            )
+            content = project["html_url"]
         thread = await self._open_forum_post(
             forum,
             name=forum_thread_title(project["owner"], project["repo"]),
-            content=project["html_url"],
+            content=content,
             embed=embed,
             tag_id=settings.get("forum_tag"),
         )
@@ -671,23 +701,12 @@ class GitHubMonitor(commands.Cog):
                 )
                 forum_role = role if mention_on == "forum" else None
                 if mode == "edit":
-                    card = project_embed(
-                        owner=owner,
-                        repo=repo,
-                        repo_url=repo_url,
-                        description=str(project.get("description") or ""),
-                        colour=colour,
-                        forum_mode=mode,
-                        latest=release,
-                        changelog_limit=limit,
-                    )
                     await self._prepare_thread(hub)
-                    with contextlib.suppress(discord.HTTPException, RuntimeError):
-                        await self._edit_starter(hub, content=repo_url, embed=card)
+                    edited = await self._edit_starter(hub, content=url, embed=embed)
                     await self._send_chunks(
                         hub,
                         prefix + activity_line(owner, repo, repo_url, tag, url),
-                        embed=embed,
+                        embed=None if edited else embed,
                         role=forum_role,
                     )
                 elif mode == "newpost":
@@ -1015,7 +1034,7 @@ class GitHubMonitor(commands.Cog):
         )
         embed.add_field(
             name=_("Forum mode"),
-            value=str(data.get("forum_mode") or "thread"),
+            value=str(data.get("forum_mode") or "edit"),
             inline=True,
         )
         forum = self._forum(guild, data.get("forum_channel"))
@@ -1722,11 +1741,11 @@ class GitHubMonitor(commands.Cog):
     @gh_forum.command(name="mode")
     @commands.guild_only()
     async def gh_forummode(self, ctx: commands.Context, mode: str) -> None:
-        """Choose thread, edit, or newpost.
+        """Choose how a release updates the project post. Default is edit.
 
-        `thread` adds a message in the project thread.
-        `edit` updates the original post and still sends an activity message.
-        `newpost` opens a new forum post per release and links it from the project thread.
+        `edit` rewrites that repo's forum post and leaves a short note in it.
+        `thread` adds a message in the same post instead of rewriting it.
+        `newpost` opens a separate forum post per release.
         """
         assert ctx.guild is not None
         cleaned = mode.lower()

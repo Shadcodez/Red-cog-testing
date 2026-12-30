@@ -112,13 +112,15 @@ Choosing `channel` or `both` turns the regular channel on. `[p]ghmon channel tog
 
 ### Forum
 
-Adding a project creates one forum post for that project.
+Adding a project creates one forum post for that project. Later releases update that same post. They do not open another one unless the mode is `newpost`.
+
+`owner/repo` and a GitHub link are the same project. `https://github.com/owner/repo/releases` works. The bot does not read the web page. It uses GitHub's release list for that repository, and the summary on each release (the notes block) is what gets posted.
 
 | Mode | Command | What a new release does |
 | --- | --- | --- |
-| `thread` (default) | `[p]ghmon forum mode thread` | A new message in that same thread |
-| `edit` | `[p]ghmon forum mode edit` | Updates the original post, and still sends a message so people are notified |
-| `newpost` | `[p]ghmon forum mode newpost` | Opens a new forum post per release and links it from the project thread |
+| `edit` (default) | `[p]ghmon forum mode edit` | Rewrites that project's forum post with the new release and its summary. A short note is still sent in the same post so people see activity |
+| `thread` | `[p]ghmon forum mode thread` | Adds a message in that same post instead of rewriting it |
+| `newpost` | `[p]ghmon forum mode newpost` | Opens a new forum post per release and links it from the project post |
 
 Forum posts are always embeds. If the forum requires a tag, set one with `[p]ghmon forum tag` before adding projects.
 

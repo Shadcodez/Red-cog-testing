@@ -179,7 +179,7 @@ def resolved_settings(guild_data: Mapping[str, object], project: Mapping[str, ob
     delivery = str(pick("delivery", "forum") or "forum").lower()
     if delivery not in DELIVERIES:
         delivery = "forum"
-    forum_mode = str(pick("forum_mode", "thread") or "thread").lower()
+    forum_mode = str(pick("forum_mode", "edit") or "edit").lower()
     if forum_mode not in FORUM_MODES:
         forum_mode = "thread"
     try:
